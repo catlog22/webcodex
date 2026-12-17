@@ -474,20 +474,20 @@ pub(super) fn resolve_disconnected_sync_requests_locked(
 
 fn apply_text_edits_capability_requirements(
     body: &ShellFileOpRequest,
-) -> (bool, bool, bool, bool, bool) {
+) -> (bool, bool, bool, bool, bool, bool) {
     if body.op != "apply_text_edits" {
-        return (false, false, false, false, false);
+        return (false, false, false, false, false, false);
     }
     let Some(content) = body.content.as_deref() else {
-        return (false, false, false, false, false);
+        return (false, false, false, false, false, false);
     };
     let Ok(payload) = serde_json::from_str::<serde_json::Value>(content) else {
         // Invalid JSON cannot become a valid Runner mutation. Preserve the
         // existing generic-ingress behavior and let the Runner reject it.
-        return (false, false, false, false, false);
+        return (false, false, false, false, false, false);
     };
     let Some(changes) = payload.get("changes").and_then(serde_json::Value::as_array) else {
-        return (false, false, false, false, false);
+        return (false, false, false, false, false, false);
     };
 
     let mut requires_occurrence = false;
@@ -495,7 +495,9 @@ fn apply_text_edits_capability_requirements(
     let mut requires_local_guard_without_sha = false;
     let mut requires_expected_match_count = false;
     let mut requires_range = false;
+    let mut requires_write = false;
     for change in changes {
+        requires_write |= change["kind"] == "write";
         if change.get("kind").and_then(serde_json::Value::as_str) == Some("edit")
             && change
                 .get("expected_sha256")
@@ -528,6 +530,7 @@ fn apply_text_edits_capability_requirements(
         requires_local_guard_without_sha,
         requires_expected_match_count,
         requires_range,
+        requires_write,
     )
 }
 
@@ -584,11 +587,13 @@ impl RunnerRegistry {
             requires_local_guard_without_sha,
             requires_expected_match_count,
             requires_range,
+            requires_write,
         ) = apply_text_edits_capability_requirements(&body);
         if requires_line_scope
             || requires_local_guard_without_sha
             || requires_expected_match_count
             || requires_range
+            || requires_write
         {
             return self
                 .enqueue_apply_text_edits_with_requirements(
@@ -599,6 +604,7 @@ impl RunnerRegistry {
                     requires_local_guard_without_sha,
                     requires_expected_match_count,
                     requires_range,
+                    requires_write,
                 )
                 .await;
         }
@@ -677,6 +683,7 @@ impl RunnerRegistry {
             requires_local_guard_without_sha,
             requires_expected_match_count,
             requires_range,
+            requires_write,
         ) = apply_text_edits_capability_requirements(&body);
         self.enqueue_apply_text_edits_with_requirements(
             body,
@@ -686,6 +693,7 @@ impl RunnerRegistry {
             requires_local_guard_without_sha,
             requires_expected_match_count,
             requires_range,
+            requires_write,
         )
         .await
     }
@@ -697,8 +705,14 @@ impl RunnerRegistry {
         requested_by: String,
         requires_occurrence: bool,
     ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
-        let (_, _, requires_local_guard_without_sha, requires_expected_match_count, requires_range) =
-            apply_text_edits_capability_requirements(&body);
+        let (
+            _,
+            _,
+            requires_local_guard_without_sha,
+            requires_expected_match_count,
+            requires_range,
+            requires_write,
+        ) = apply_text_edits_capability_requirements(&body);
         self.enqueue_apply_text_edits_with_requirements(
             body,
             requested_by,
@@ -707,6 +721,7 @@ impl RunnerRegistry {
             requires_local_guard_without_sha,
             requires_expected_match_count,
             requires_range,
+            requires_write,
         )
         .await
     }
@@ -720,6 +735,7 @@ impl RunnerRegistry {
         requires_local_guard_without_sha: bool,
         requires_expected_match_count: bool,
         requires_range: bool,
+        requires_write: bool,
     ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
         validate_file_request(&body)?;
         if body.op != "apply_text_edits" {
@@ -743,6 +759,17 @@ impl RunnerRegistry {
             return Err(format!(
                 "capability_unavailable: runner {} does not support {RUNNER_CAPABILITY_APPLY_TEXT_EDIT_LINE_SCOPE}",
                 body.client_id
+            ));
+        }
+        if requires_write
+            && !runner
+                .runner_features
+                .supports(RunnerFeature::ApplyFileWrite)
+        {
+            return Err(format!(
+                "capability_unavailable: runner {} does not support {}",
+                body.client_id,
+                webcodex_core::runner_protocol::RUNNER_CAPABILITY_APPLY_FILE_WRITE
             ));
         }
         if requires_range
@@ -990,6 +1017,7 @@ impl RunnerRegistry {
             requires_local_guard_without_sha,
             requires_expected_match_count,
             requires_range,
+            requires_write,
         ) = requirements;
         if requires_expected_match_count
             && !current
@@ -1006,6 +1034,17 @@ impl RunnerRegistry {
             return Err(format!(
                 "capability_unavailable: runner {} does not support {RUNNER_CAPABILITY_APPLY_TEXT_EDIT_LINE_SCOPE}",
                 body.client_id
+            ));
+        }
+        if requires_write
+            && !current
+                .runner_features
+                .supports(RunnerFeature::ApplyFileWrite)
+        {
+            return Err(format!(
+                "capability_unavailable: runner {} does not support {}",
+                body.client_id,
+                webcodex_core::runner_protocol::RUNNER_CAPABILITY_APPLY_FILE_WRITE
             ));
         }
         if requires_range
@@ -1876,7 +1915,7 @@ impl RunnerRegistry {
             .map_err(|_| EnqueueRunnerSkillError::InvalidRequest {
                 message: "invalid Runner Skill request".to_string(),
             })?;
-        let management = operation.requires_management_capability();
+        let required = operation.required_capability();
         let request_id = next_request_id();
         let (tx, rx) = oneshot::channel();
         let request = encode_runner_operation(
@@ -1904,11 +1943,6 @@ impl RunnerRegistry {
                 client_id: client_id.to_string(),
             });
         }
-        let required = if management {
-            RunnerFeature::SkillManagement
-        } else {
-            RunnerFeature::SkillRuntime
-        };
         if !runner.runner_features.supports(required) {
             return Err(EnqueueRunnerSkillError::UnsupportedCapability {
                 client_id: client_id.to_string(),
@@ -2298,12 +2332,13 @@ impl RunnerRegistry {
     /// `ssh_shell` remains the separate one-shot/background SSH capability.
     pub async fn enqueue_persistent_shell(
         &self,
-        client_id: String,
+        target: &crate::PersistentShellTarget,
         request: PersistentShellRequest,
         job_context: Option<ShellJobContext>,
         requested_by: String,
     ) -> Result<(String, oneshot::Receiver<PersistentShellResult>), String> {
-        validate_id(&client_id, "client_id")?;
+        let client_id = &target.client_id;
+        validate_id(client_id, "client_id")?;
         validate_id(&request.shell_id, "shell_id")?;
         validate_id(&request.workflow_session_id, "workflow_session_id")?;
         if request.runtime_project_id.trim().is_empty() {
@@ -2336,17 +2371,12 @@ impl RunnerRegistry {
         }
         let request_id = next_request_id();
         let (tx, rx) = oneshot::channel();
-        let wire_request = encode_runner_operation(
-            &request_id,
-            &client_id,
-            requested_by,
-            RunnerOperation::PersistentShell(RunnerPersistentShellOperation {
-                request,
-                job_context: job_context.clone(),
-            }),
-        )?;
+        let operation = RunnerOperation::PersistentShell(RunnerPersistentShellOperation {
+            request,
+            job_context: job_context.clone(),
+        });
         let mut inner = self.inner.lock().await;
-        let Some(runner) = inner.runners.get(&client_id) else {
+        let Some(runner) = inner.runners.get(client_id) else {
             return Err(format!("unknown shell client: {client_id}"));
         };
         if !runner
@@ -2371,17 +2401,24 @@ impl RunnerRegistry {
                 "agent_capability_unavailable: runner {client_id} does not support {RUNNER_CAPABILITY_SSH_PERSISTENT_SHELL}"
             ));
         }
-        enqueue_pending_request_locked(
+        let fence = PendingDispatchFence::PersistentShell(target.clone());
+        if let Some(error) = fence.synchronous_rejection(&operation, Some(runner)) {
+            return Err(error);
+        }
+        let wire_request =
+            encode_runner_operation(&request_id, client_id, requested_by, operation)?;
+        enqueue_pending_request_with_fence_locked(
             self.telemetry.as_ref(),
             &mut inner,
-            &client_id,
+            client_id,
             request_id.clone(),
             wire_request,
             None,
             None,
+            fence,
         )?;
         inner.persistent_waiters.insert(request_id.clone(), tx);
-        notify_runner_locked(&inner, &client_id);
+        notify_runner_locked(&inner, client_id);
         Ok((request_id, rx))
     }
 
@@ -2409,6 +2446,7 @@ impl RunnerRegistry {
                 | "project_lifecycle_enable"
                 | "project_lifecycle_disable"
                 | "project_lifecycle_unregister"
+                | "project_update_allow_patch"
         ) {
             return Err(format!("unsupported project op kind: {}", kind));
         }
@@ -2421,6 +2459,7 @@ impl RunnerRegistry {
             "project_lifecycle_enable"
             | "project_lifecycle_disable"
             | "project_lifecycle_unregister" => Some(RunnerFeature::ProjectLifecycle),
+            "project_update_allow_patch" => Some(RunnerFeature::ProjectSettingsUpdate),
             "register_project" | "create_project" => None,
             _ => unreachable!("project op kind validated above"),
         };
@@ -2460,6 +2499,63 @@ impl RunnerRegistry {
             None,
         )?;
         notify_runner_locked(&inner, &client_id);
+        Ok((request_id, rx))
+    }
+
+    /// Observe a deferred root on the exact Runner and registration selected by the caller.
+    pub async fn enqueue_project_identity_probe(
+        &self,
+        client_id: &str,
+        instance: &str,
+        project: &webcodex_core::runner_protocol::RunnerProjectSummary,
+        access: Option<&crate::RunnerAccess>,
+    ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
+        let revision = project.revision.clone().ok_or("missing Project revision")?;
+        let incarnation = project
+            .registration_incarnation
+            .clone()
+            .ok_or("missing Project incarnation")?;
+        let path = project
+            .deferred_root_path
+            .clone()
+            .ok_or("Project root is not deferred")?;
+        let operation = RunnerOperation::Project(RunnerProjectOperation {
+            kind: RunnerProjectOperationKind::ProbeIdentity,
+            payload: serde_json::json!({"project_id":project.id,"path":path,
+                "revision":revision,"incarnation":incarnation})
+            .to_string(),
+        });
+        let fence = PendingDispatchFence::ProjectIdentity {
+            runner_instance_id: instance.to_owned(),
+            project_id: project.id.clone(),
+            path,
+            revision,
+            incarnation,
+            access: access.cloned(),
+        };
+        let mut inner = self.inner.lock().await;
+        if let Some(error) = fence.synchronous_rejection(&operation, inner.runners.get(client_id)) {
+            return Err(error);
+        }
+        let request_id = next_request_id();
+        let (tx, rx) = oneshot::channel();
+        let request = encode_runner_operation(
+            &request_id,
+            client_id,
+            "project_identity_observation".to_owned(),
+            operation,
+        )?;
+        enqueue_pending_request_with_fence_locked(
+            self.telemetry.as_ref(),
+            &mut inner,
+            client_id,
+            request_id.clone(),
+            request,
+            Some(tx),
+            None,
+            fence,
+        )?;
+        notify_runner_locked(&inner, client_id);
         Ok((request_id, rx))
     }
 
@@ -2569,7 +2665,19 @@ impl RunnerRegistry {
             }
             "computer_read_clipboard" => &[RunnerFeature::ComputerClipboardRead],
             "computer_write_clipboard" => &[RunnerFeature::ComputerClipboardWrite],
-            "computer_list_windows" | "computer_snapshot" => &[RunnerFeature::ComputerObserve],
+            "computer_list_windows" => {
+                let state: serde_json::Value = serde_json::from_str(&payload)
+                    .map_err(|_| "invalid computer window list payload".to_string())?;
+                if state.get("include_minimized") == Some(&serde_json::Value::Bool(true)) {
+                    &[
+                        RunnerFeature::ComputerObserve,
+                        RunnerFeature::ComputerMinimizedWindows,
+                    ]
+                } else {
+                    &[RunnerFeature::ComputerObserve]
+                }
+            }
+            "computer_snapshot" => &[RunnerFeature::ComputerObserve],
             "computer_snapshot_region" => &[
                 RunnerFeature::ComputerObserve,
                 RunnerFeature::ComputerSnapshotRegion,
@@ -2766,6 +2874,19 @@ impl RunnerRegistry {
                 RunnerFeature::BrowserSurfaceHandoff,
                 RunnerFeature::ComputerObserve,
             ],
+            BrowserKind::ResolveSurface
+                if serde_json::from_str::<serde_json::Value>(&payload)
+                    .map_err(|_| "invalid browser surface payload".to_string())?
+                    .get("include_minimized")
+                    == Some(&serde_json::Value::Bool(true)) =>
+            {
+                &[
+                    RunnerFeature::BrowserObserve,
+                    RunnerFeature::BrowserSurfaceHandoff,
+                    RunnerFeature::ComputerObserve,
+                    RunnerFeature::ComputerMinimizedWindows,
+                ]
+            }
             BrowserKind::ResolveSurface => &[
                 RunnerFeature::BrowserObserve,
                 RunnerFeature::BrowserSurfaceHandoff,

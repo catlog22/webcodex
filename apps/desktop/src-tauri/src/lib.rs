@@ -35,6 +35,9 @@ use tauri_plugin_autostart::MacosLauncher;
 /// The no-window CLI probe and Tauri command share one build-info source.
 pub use commands::get_desktop_build_info as desktop_build_info;
 
+#[cfg(windows)]
+pub use state::windows_user_task::run_desktop_user_task;
+
 pub fn run() {
     desktop_builder()
         .build(tauri::generate_context!())
@@ -72,8 +75,10 @@ fn desktop_builder() -> tauri::Builder<tauri::Wry> {
             app.manage(desktop_locale::DesktopLocaleState::load(
                 &data_dir.effective,
             ));
+            let effective_data_dir = data_dir.effective.clone();
             app.manage(AppState::new_resolved(data_dir, resource_dir)?);
             app.manage(desktop_shell::DesktopShellState::default());
+            app.manage(desktop_shell::DockIconState::load(&effective_data_dir));
             app.manage(tray::TrayPresentationCache::default());
             app.manage(computer_control::presentation::Presentation::default());
             platform::install_session_shutdown(app.handle())?;
@@ -88,6 +93,8 @@ fn desktop_builder() -> tauri::Builder<tauri::Wry> {
             tray::refresh_from_snapshot(app.handle(), &snapshot);
             if !desktop_shell::is_background_launch(std::env::args()) {
                 desktop_shell::show_main_window(app.handle())?;
+            } else {
+                desktop_shell::sync_dock_icon(app.handle());
             }
             Ok(())
         })
@@ -155,9 +162,12 @@ fn desktop_builder() -> tauri::Builder<tauri::Wry> {
             commands::runner_capability_authorization,
             commands::tunnel_profile_action,
             commands::cloudflare_connection,
+            commands::connect_gemini,
             commands::inspect_project,
             commands::inspect_project_access,
             commands::configure_local_setup,
+            commands::inspect_local_migration,
+            commands::reset_local_migration,
             commands::configure_environment,
             commands::create_environment_invitation,
             commands::environment_service_action,

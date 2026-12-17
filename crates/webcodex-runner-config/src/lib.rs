@@ -248,6 +248,7 @@ pub fn generated_runner_config_toml(opts: &RunnerInitOptions) -> Result<String, 
             // Deterministic range replacement is advertised only by the
             // running binary that implements it.
             apply_text_edit_range: false,
+            apply_file_write: false,
             // Bulk cardinality is implemented by the running binary, never inferred.
             apply_text_edit_expected_match_count: false,
             // Codex Patch is a running-binary request kind and must not be
@@ -337,6 +338,9 @@ pub fn generated_runner_config_toml(opts: &RunnerInitOptions) -> Result<String, 
             lsp_read_only_navigation: true,
             lsp_call_hierarchy: true,
             project_lifecycle: false,
+            // Only an implementing Runner binary may advertise the new
+            // revision-guarded project-settings operation.
+            project_settings_update: false,
             project_path_registration: false,
             managed_worktree: false,
             // Runner-local Skill runtime and management are implemented by the
@@ -344,6 +348,7 @@ pub fn generated_runner_config_toml(opts: &RunnerInitOptions) -> Result<String, 
             skill_runtime: false,
             // Trusted Skill resource execution is implemented by the running binary
             // and must not be inferred from static generated config.
+            skill_resource_metadata: false,
             skill_resource_execution: false,
             skill_management: false,
             // Browser availability is a process-local executable/runtime fact.
@@ -398,6 +403,7 @@ pub fn generated_runner_config_toml(opts: &RunnerInitOptions) -> Result<String, 
             // Exact window activation is independently advertised only by the
             // running binary after the native handler is installed.
             computer_window_activate: false,
+            computer_minimized_windows: false,
             // Text input is another runtime/platform capability and must never
             // be inferred from computer_control in generated static config.
             computer_text_input: false,

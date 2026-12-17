@@ -18,6 +18,8 @@ mod agent_wait;
 mod agent_wake;
 mod artifact_handoff;
 mod audit;
+mod audit_cleanup;
+pub use audit_cleanup::{clean_runtime_status_audit, AuditCleanupMode, AuditCleanupReport};
 mod trace_query;
 pub use trace_query::{ToolTraceCallRecord, ToolTraceQueryFilter};
 mod communication;
@@ -74,7 +76,9 @@ mod workspace_tasks;
 pub use workspace_tasks::WorkspaceTaskError;
 #[cfg(test)]
 mod workspace_tasks_tests;
-pub use window_inventory::{WindowInventoryPage, WindowInventoryQuery, WindowInventoryRow};
+pub use window_inventory::{
+    WindowInventoryPage, WindowInventoryQuery, WindowInventoryRow, WindowOAuthVisibility,
+};
 
 pub use self::admin_project_lifecycle::{AdminProjectAudit, AdminProjectIdempotencyRecord};
 pub use self::agent_continuation_reference::AgentContinuationReferenceRecord;
@@ -155,6 +159,10 @@ pub use self::memory::{
     validate_memory_summary, MAX_MEMORIES_PER_PROJECT, MEMORY_SCOPE_IDENTITY_ATTRIBUTED,
 };
 pub use self::model_reference::{ModelReferenceRecord, ModelReferenceStoreError};
+pub use self::oauth::registration::{
+    valid_dynamic_client_scopes, valid_s256_challenge, validate_redirect_uri,
+    DynamicRegistrationOutcome, MAX_CLIENT_REDIRECT_URIS,
+};
 pub use self::oauth::RotateResult;
 pub use self::peer_collaboration::{
     NewPeerMessage, PeerAttentionBatch, PeerMessageDelivery, PeerMessageDeliveryOutcome,
@@ -167,6 +175,12 @@ pub use self::store_primitives::{
     CommunicationPrincipal, CommunicationStoreError, COMMUNICATION_PRINCIPAL_DIGEST_PREFIX,
 };
 pub use self::window_activity::{MAX_WINDOW_ACTIVITY_LIMIT, MAX_WINDOW_LINK_LIMIT};
+
+/// Minimum seconds between two `last_used_at` writes for one credential.
+/// `last_used_at` is display/audit metadata only (token-management listing);
+/// every authorization decision re-validates expiry/revocation directly, so a
+/// coarse floor removes one write per request without weakening anything.
+pub const LAST_USED_UPDATE_FLOOR_SECS: i64 = 60;
 
 pub struct Database {
     conn: Mutex<Connection>,

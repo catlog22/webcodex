@@ -213,18 +213,10 @@ async fn call_hygiene_in_window_with_local_runner_metadata(
                 .expect("hygiene diagnostics must use the typed internal script payload");
             assert_eq!(
                 script.script,
-                crate::tool_runtime::hygiene::hygiene_diagnostic_command(),
+                crate::tool_runtime::hygiene::HYGIENE_STATUS,
                 "Session fixture must not hide an unexpected hygiene subprocess"
             );
-            complete_patch_agent_request(
-                runtime,
-                client_id,
-                &request.request_id,
-                0,
-                "\n@@WEBCODEX_HYGIENE_STATUS@@0\n",
-                "",
-            )
-            .await;
+            complete_patch_agent_request(runtime, client_id, &request.request_id, 0, "", "").await;
         } else {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
@@ -494,6 +486,7 @@ async fn dispatch_with_managed_worktree_runner(
                     "disabled": false,
                     "revision": format!("sha256:{}", "b".repeat(64)),
                     "root_fingerprint": managed_target_root_fingerprint(),
+                    "registration_incarnation": "10000000-0000-4000-8000-000000000001",
                     "lineage": {
                         "kind": "managed_worktree_source",
                         "source_project_id": "source",
@@ -948,6 +941,7 @@ async fn dispatch_with_path_runner(
                     "disabled": false,
                     "revision": format!("sha256:{}", "a".repeat(64)),
                     "root_fingerprint": format!("wc_projroot_{}", "b".repeat(64)),
+                    "registration_incarnation": "10000000-0000-4000-8000-000000000002",
                     "source": "path",
                     "outcome": outcome,
                     "registered": registered,

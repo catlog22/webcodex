@@ -21,6 +21,8 @@ mod audit_http;
 mod auth;
 mod client_window;
 mod config;
+mod project_quality_policy;
+
 mod console_web;
 mod db;
 pub(crate) use webcodex_core::job_observation;
@@ -40,6 +42,7 @@ mod cloudflare_ingress;
 mod oauth_http;
 mod public_ingress_auth;
 pub use cloudflare_host::run_cloudflare_tunnel_with_stop;
+pub use project_entry::cloudflare_transport::prepare_user_cloudflare_component;
 
 mod pairing_http;
 mod plugin_gateway;
@@ -123,6 +126,10 @@ async fn healthz(res: &mut Response) {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerBinaryAction {
+    CleanStatusAudit {
+        database: std::path::PathBuf,
+        mode: webcodex_store::AuditCleanupMode,
+    },
     Run {
         stop_on_stdin_eof: bool,
         env_file: Option<std::path::PathBuf>,
@@ -132,6 +139,17 @@ pub enum ServerBinaryAction {
         stdout: String,
         stderr: String,
     },
+}
+
+const CLEAN_STATUS_USAGE: &str =
+    "webcodex-server clean-status-audit ABSOLUTE_DB_PATH [--apply [--vacuum]]";
+
+fn cleanup_usage_error() -> ServerBinaryAction {
+    ServerBinaryAction::Exit {
+        code: 2,
+        stdout: String::new(),
+        stderr: format!("Usage: {CLEAN_STATUS_USAGE}\n"),
+    }
 }
 
 pub fn server_binary_action<I, S>(args: I) -> ServerBinaryAction
@@ -144,6 +162,19 @@ where
         .map(|arg| arg.as_ref().to_string())
         .collect();
     match args.as_slice() {
+        [command, rest @ ..] if command == "clean-status-audit" => {
+            use webcodex_store::AuditCleanupMode;
+            let (path, mode) = match rest {
+                [path] => (path, AuditCleanupMode::Preview),
+                [path, apply] if apply == "--apply" => (path, AuditCleanupMode::Apply { vacuum: false }),
+                [path, apply, vacuum] if apply == "--apply" && vacuum == "--vacuum" => (path, AuditCleanupMode::Apply { vacuum: true }),
+                _ => return cleanup_usage_error(),
+            };
+            if !std::path::Path::new(path).is_absolute() {
+                return cleanup_usage_error();
+            }
+            ServerBinaryAction::CleanStatusAudit { database: path.into(), mode }
+        }
         [] => ServerBinaryAction::Run {
             stop_on_stdin_eof: false,
             env_file: None,
@@ -164,7 +195,7 @@ where
         },
         [arg] if matches!(arg.as_str(), "--help" | "-h") => ServerBinaryAction::Exit {
             code: 0,
-            stdout: "Usage: webcodex-server [OPTIONS]\n\nRun the WebCodex server runtime.\n\nOptions:\n      --env-file PATH     Load the selected private Server environment\n      --stop-on-stdin-eof  Stop when the invoking parent closes stdin\n  -h, --help               Print help and exit\n  -V, --version            Print version and exit\n".to_string(),
+            stdout: format!("Usage: webcodex-server [OPTIONS]\n\nRun the WebCodex server runtime.\n\nOffline maintenance (stop Server first):\n  {CLEAN_STATUS_USAGE}\n  Preview historical status summaries. --apply backs up beside the database before removing old snapshots. --vacuum also rebuilds the file.\n\nOptions:\n      --env-file PATH     Load the selected private Server environment\n      --stop-on-stdin-eof  Stop when the invoking parent closes stdin\n  -h, --help               Print help and exit\n  -V, --version            Print version and exit\n"),
             stderr: String::new(),
         },
         [arg] if arg == "--build-info-json" => ServerBinaryAction::Exit {
@@ -190,6 +221,16 @@ where
 /// MCP dispatch hard bound (150s) plus response-write margin so the inner,
 /// better-reported timeouts always fire first.
 const REQUEST_HARD_TIMEOUT_SECS: u64 = 300;
+
+/// Low-frequency cadence for the runtime stale-auth sweep. `Database::open`
+/// purges expired/revoked/used auth material once at startup; this sweep keeps
+/// a long-running Server from accumulating dead rows between restarts. Each
+/// sweep deletes at most [`AUTH_PURGE_SWEEP_BATCH_PER_TABLE`] rows per table,
+/// so a backlog shrinks over consecutive sweeps with bounded writer-lock time.
+const AUTH_PURGE_SWEEP_INTERVAL_SECS: u64 = 6 * 60 * 60;
+/// Per-table delete bound for one stale-auth sweep (see
+/// `Database::purge_stale_auth_rows_batch`).
+const AUTH_PURGE_SWEEP_BATCH_PER_TABLE: i64 = 200;
 
 /// A finite request may legitimately consume the full HTTP hard timeout. Give
 /// its response and connection teardown an additional bounded window before
@@ -281,6 +322,9 @@ pub async fn run_server_with_shutdown(
         .with_timing_overrides(mcp_host_timing);
     let model_workflow_policy =
         model_workflow::ModelWorkflowPolicy::from_env().map_err(std::io::Error::other)?;
+    let project_quality_policies = project_quality_policy::ProjectQualityPolicies::from_env()
+        .map_err(std::io::Error::other)?;
+
     let (acceptor, listener_mode, listener_addr) = server_listener::server_acceptor(&config.addr)
         .await
         .map_err(std::io::Error::other)?;
@@ -378,6 +422,7 @@ explicitly allow remote shared-key auth."
         tool_runtime::ToolRuntime::new(runner_registry.clone(), runtime_info.clone())
             .with_mcp_host_policy(mcp_host_policy)
             .with_model_workflow_policy(model_workflow_policy)
+            .with_project_quality_policies(project_quality_policies)
             .with_window_activity_database(db.clone())
             .with_memory_database(db.clone())
             .with_project_reference_database(db.clone())
@@ -676,17 +721,17 @@ explicitly allow remote shared-key auth."
         .push(health_router)
         .push(runtime_console_router)
         .push(admin_router)
-        // OAuth2 token, revocation, and discovery endpoints — public, no
-        // AuthMiddleware. Token/revoke clients authenticate via
-        // client_id + client_secret in the form body.
+        // Public OAuth endpoints enforce their own registration and client authentication policies.
+        .push(
+            Router::with_path(route_metadata::root_path(RouteId::OAuthRegister))
+                .post(oauth_http::oauth_register),
+        )
         .push(
             Router::with_path(route_metadata::root_path(RouteId::OAuthToken))
-                .hoop(public_ingress_auth::ClientIngressGate::ClientId)
                 .post(oauth_http::oauth_token),
         )
         .push(
             Router::with_path(route_metadata::root_path(RouteId::OAuthRevoke))
-                .hoop(public_ingress_auth::ClientIngressGate::ClientId)
                 .post(oauth_http::oauth_revoke),
         )
         // /oauth/authorize is NOT behind AuthMiddleware: the handler accepts
@@ -806,6 +851,39 @@ explicitly allow remote shared-key auth."
             runner_http::recovery_timeout_sweep(&sweep_registry).await;
         }
     });
+    // Low-frequency bounded cleanup of expired/revoked/used authentication
+    // material (same predicates as the startup purge in `Database::open`).
+    // Long-running Servers accumulate dead rows between restarts; each sweep
+    // deletes at most a small batch per table so the writer connection is
+    // never held for an unbounded bulk delete. The task dies with the process
+    // like the recovery sweep above; no shutdown coordination is needed.
+    let purge_db = db.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+            AUTH_PURGE_SWEEP_INTERVAL_SECS,
+        ));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Skip the first (immediate) tick: startup already purged.
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let purge_db = purge_db.clone();
+            // Bounded synchronous SQLite work stays off the async worker.
+            let purged = tokio::task::spawn_blocking(move || {
+                purge_db.purge_stale_auth_rows_batch(
+                    chrono::Utc::now().timestamp(),
+                    AUTH_PURGE_SWEEP_BATCH_PER_TABLE,
+                )
+            })
+            .await;
+            match purged.unwrap_or_else(|error| Err(anyhow::anyhow!("purge task failed: {error}")))
+            {
+                Ok(0) => {}
+                Ok(count) => tracing::debug!("stale-auth sweep deleted {count} rows"),
+                Err(error) => tracing::warn!("stale-auth sweep failed: {error}"),
+            }
+        }
+    });
     #[cfg(target_os = "macos")]
     if let Some(log) = service_log.as_ref() {
         log.ready().map_err(std::io::Error::other)?;
@@ -840,6 +918,40 @@ explicitly allow remote shared-key auth."
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_status_audit_cleanup_requires_explicit_offline_options() {
+        use webcodex_store::AuditCleanupMode;
+        let path = std::env::current_dir().unwrap().join("webcodex.db");
+        let db = path.to_str().unwrap();
+        for (options, mode) in [
+            (vec![], AuditCleanupMode::Preview),
+            (vec!["--apply"], AuditCleanupMode::Apply { vacuum: false }),
+            (
+                vec!["--apply", "--vacuum"],
+                AuditCleanupMode::Apply { vacuum: true },
+            ),
+        ] {
+            assert_eq!(
+                server_binary_action(["clean-status-audit", db].into_iter().chain(options)),
+                ServerBinaryAction::CleanStatusAudit {
+                    database: path.clone(),
+                    mode
+                }
+            );
+        }
+        for args in [
+            vec!["clean-status-audit", db, "--vacuum"],
+            vec!["clean-status-audit", db, "--apply", "--apply"],
+            vec!["clean-status-audit", "relative.db", "--apply"],
+            vec!["clean-status-audit", db, "--stop-on-stdin-eof"],
+        ] {
+            assert!(matches!(
+                server_binary_action(args),
+                ServerBinaryAction::Exit { code: 2, .. }
+            ));
+        }
+    }
 
     #[test]
     fn server_parent_liveness_is_explicit_opt_in() {

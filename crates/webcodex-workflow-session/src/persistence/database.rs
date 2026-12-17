@@ -3,7 +3,7 @@
 //! The database is authoritative backing for clean cache entries, never a replay
 //! engine. Loading history cannot dispatch a tool or change Session authority.
 use super::*;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -116,7 +116,22 @@ impl SessionDatabase {
 
     pub(crate) fn write(&self, writes: &[SessionWrite]) -> io::Result<u64> {
         let mut connection = self.connection.lock().map_err(error)?;
-        let transaction = connection.transaction().map_err(error)?;
+        // Reserve the writer before reading revisions. An intervening WAL commit
+        // would leave a deferred transaction with a snapshot it cannot promote.
+        // Only acquisition contention is retryable, never a row or commit error.
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| match &err {
+                rusqlite::Error::SqliteFailure(code, _)
+                    if matches!(
+                        code.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    ) =>
+                {
+                    io::Error::new(io::ErrorKind::WouldBlock, err)
+                }
+                _ => error(err),
+            })?;
         let mut bytes = 0_u64;
         for write in writes {
             bytes = bytes.saturating_add(write_row(&transaction, write)?);
@@ -138,6 +153,11 @@ impl SessionDatabase {
             result.push(cold);
         }
         Ok(result)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connection_for_test(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.connection.lock().unwrap()
     }
 
     #[cfg(any(test, feature = "root-test-support"))]
@@ -202,6 +222,7 @@ impl SessionDatabase {
         if record.session_id != cold.session_id
             || record.project != cold.project
             || record.owner_authority_fingerprint != cold.owner_authority_fingerprint
+            || record.project_identity != cold.project_identity
             || record.created_at != cold.created_at
         {
             return Err(error("Session database identity changed"));
@@ -521,6 +542,10 @@ fn state_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(u64, PersistedSe
         if record.session_id != row.get::<_, String>(2).map_err(error)?
             || record.project != row.get::<_, Option<String>>(3).map_err(error)?
             || record.owner_authority_fingerprint != row.get::<_, String>(4).map_err(error)?
+            || record
+                .project_identity
+                .as_deref()
+                .is_some_and(|v| !is_lower_hex_sha256(v))
             || record.lifecycle.as_str() != row.get::<_, String>(5).map_err(error)?
             || record.created_at != row.get::<_, i64>(6).map_err(error)?
             || record.updated_at != row.get::<_, i64>(7).map_err(error)?

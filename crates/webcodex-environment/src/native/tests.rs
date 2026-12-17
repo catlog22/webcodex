@@ -1,3 +1,6 @@
+#[path = "tests/user_creation.rs"]
+mod user_creation;
+
 #[path = "tests/invitation.rs"]
 mod invitation;
 
@@ -13,6 +16,7 @@ use std::sync::{Arc, Mutex};
 struct HttpRequest {
     method: String,
     path: String,
+    query: Option<String>,
     authorization: Option<String>,
     body: Value,
 }
@@ -92,7 +96,12 @@ fn read_request(stream: &mut TcpStream) -> HttpRequest {
     let mut lines = headers.split("\r\n");
     let mut first = lines.next().unwrap().split_whitespace();
     let method = first.next().unwrap().to_owned();
-    let path = first.next().unwrap().to_owned();
+    let target = first.next().unwrap();
+    let (path, query) = target
+        .split_once('?')
+        .map_or((target, None), |(path, query)| {
+            (path, Some(query.to_owned()))
+        });
     let mut length = 0;
     let mut authorization = None;
     for line in lines {
@@ -118,7 +127,8 @@ fn read_request(stream: &mut TcpStream) -> HttpRequest {
     };
     HttpRequest {
         method,
-        path,
+        path: path.to_owned(),
+        query,
         authorization,
         body,
     }
@@ -174,6 +184,38 @@ fn record(
         projects: Vec::new(),
         configured: false,
     }
+}
+
+#[tokio::test]
+async fn managed_server_configuration_generates_loopback_file_import_default() {
+    let temp = crate::test_tempdir().unwrap();
+    let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
+    let mut saved = record(
+        "http://127.0.0.1:18880".into(),
+        None,
+        EnvironmentMode::Create {
+            listen: "127.0.0.1:18880".into(),
+        },
+    );
+    NativeEnvironment::new()
+        .unwrap()
+        .apply(
+            &store,
+            &mut saved,
+            SetupStep::ServerConfiguration,
+            &SetupSecrets::default(),
+        )
+        .await
+        .unwrap();
+    let env = read_secret(&store.root().join("server/webcodex.env")).unwrap();
+    assert_eq!(
+        env_value(
+            env.expose(),
+            "WEBCODEX_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT"
+        )
+        .as_deref(),
+        Some("true")
+    );
 }
 
 #[test]
@@ -552,6 +594,142 @@ async fn service_control_rejects_changed_environment_before_native_service_acces
 }
 
 #[tokio::test]
+async fn environment_probes_work_when_session_history_is_unavailable() {
+    let (url, requests, server) = fixture(6, |request| {
+        // Historic Servers only matched the URL path and denied unknown JSON fields.
+        assert_eq!(request.path, "/api/runtime-console/overview");
+        assert_eq!(request.body, json!({}));
+        if request.authorization.as_deref() == Some("Bearer fixture-denied") {
+            return (403, vec![], json!({}));
+        }
+        if request.authorization.as_deref() == Some("Bearer fixture-expired") {
+            return (401, vec![], json!({}));
+        }
+        // Model an unavailable history path without sleeping through a client timeout.
+        if request.query.as_deref() != Some("include_sessions=false") {
+            return (503, vec![], json!({"error":"Session history unavailable"}));
+        }
+        (
+            200,
+            vec![],
+            json!({
+                "service": "webcodex", "authenticated_user": "alice",
+                "projects_available": true, "projects_truncated": true,
+                "runners": [{"client_id":"r","connected":true}],
+                "projects": [{"id":"p","client_id":"r","connected":true}]
+            }),
+        )
+    });
+    let temp = crate::test_tempdir().unwrap();
+    let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
+    let token = store.root().join("webcodex-user-token");
+    atomic_private_write(&token, b"fixture-user").unwrap();
+    let local = record(
+        url.clone(),
+        None,
+        EnvironmentMode::Create {
+            listen: "127.0.0.1:18880".into(),
+        },
+    );
+    let remote = record(url, None, EnvironmentMode::Join);
+    let mut native = NativeEnvironment::new().unwrap();
+    native.authenticated(&local, "fixture-user").await.unwrap();
+    native.authenticated(&remote, "fixture-user").await.unwrap();
+    let local_fleet = native.observe(&store, &local).await.unwrap().fleet.unwrap();
+    let remote_fleet = native
+        .observe(&store, &remote)
+        .await
+        .unwrap()
+        .fleet
+        .unwrap();
+    assert_eq!(local_fleet.runners, remote_fleet.runners);
+    assert_eq!(local_fleet.projects, remote_fleet.projects);
+    assert!(local_fleet.projects_available && local_fleet.projects_truncated);
+    assert_eq!(local_fleet.projects.len(), 1);
+
+    atomic_private_write(&token, b"fixture-denied").unwrap();
+    let denied = native.observe(&store, &local).await.unwrap();
+    assert!(!denied.authenticated);
+    assert!(denied.fleet.is_none());
+    assert_eq!(denied.diagnostics[0].code, "permission_denied");
+    assert_eq!(
+        denied.diagnostics[0].stage.as_deref(),
+        Some("user_authentication")
+    );
+    assert!(denied.server_reachable);
+    atomic_private_write(&token, b"fixture-expired").unwrap();
+    let expired = native.observe(&store, &remote).await.unwrap();
+    assert!(expired.server_reachable);
+    assert!(!expired.authenticated);
+    assert!(expired.fleet.is_none());
+    assert_eq!(expired.diagnostics[0].code, "authentication_required");
+    server.join().unwrap();
+    let captured = requests.lock().unwrap();
+    let hint = Some("include_sessions=false");
+    assert_eq!(
+        captured
+            .iter()
+            .map(|request| request.query.as_deref())
+            .collect::<Vec<_>>(),
+        [hint; 6]
+    );
+}
+
+#[tokio::test]
+async fn runner_observation_does_not_require_session_history() {
+    let (url, _, server) = fixture(3, |request| {
+        assert_eq!(
+            request.authorization.as_deref(),
+            Some("Bearer fixture-user")
+        );
+        match request.path.as_str() {
+            "/api/runtime-console/overview" => {
+                assert_eq!(request.body, json!({}));
+                (200, vec![], json!({"service":"webcodex"}))
+            }
+            "/api/runtime-console/runner" => {
+                if request.query.as_deref() != Some("include_sessions=false") {
+                    return (503, vec![], json!({"error":"Session history unavailable"}));
+                }
+                // Keep the request body accepted by older Servers that ignore the hint.
+                assert_eq!(
+                    request.body,
+                    json!({"client_id":"alice-client","project_limit":200})
+                );
+                (
+                    200,
+                    vec![],
+                    json!({"connected":true,"projects":[{"id":"agent:alice-client:repo"}]}),
+                )
+            }
+            other => panic!("unexpected observation route: {other}"),
+        }
+    });
+    let temp = crate::test_tempdir().unwrap();
+    let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
+    atomic_private_write(&store.root().join("webcodex-user-token"), b"fixture-user").unwrap();
+    let mut environment = record(url, None, EnvironmentMode::Join);
+    environment.runner_client_id = Some("alice-client".into());
+    let mut native = NativeEnvironment::new().unwrap();
+    let full = native
+        .post(
+            &environment.request.server_url,
+            "/api/runtime-console/runner",
+            Some("fixture-user"),
+            json!({"client_id":"alice-client","project_limit":200}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(full.http_status, Some(503));
+    let observation = native.observe(&store, &environment).await.unwrap();
+    server.join().unwrap();
+    assert!(observation.server_reachable && observation.authenticated);
+    assert_eq!(observation.runner_online, Some(true));
+    assert_eq!(observation.projects_visible, ["repo"]);
+    assert!(observation.diagnostics.is_empty());
+}
+
+#[tokio::test]
 async fn viewer_configure_uses_only_read_only_overview_and_keeps_runner_identity_absent() {
     let (url, requests, server) = fixture(4, |request| match request.path.as_str() {
         "/runtime" => (
@@ -559,14 +737,19 @@ async fn viewer_configure_uses_only_read_only_overview_and_keeps_runner_identity
             vec![("x-webcodex-console-assets", "embedded")],
             json!({}),
         ),
-        "/api/runtime-console/overview" => (
-            200,
-            vec![],
-            json!({"authenticated_user":"alice","service":"webcodex","version":"fixture", "projects_available":true, "projects_truncated":false,
+        "/api/runtime-console/overview" => {
+            if request.query.as_deref() != Some("include_sessions=false") {
+                return (503, vec![], json!({"error":"Session history unavailable"}));
+            }
+            (
+                200,
+                vec![],
+                json!({"authenticated_user":"alice","service":"webcodex","version":"fixture", "projects_available":true, "projects_truncated":false,
                 "runners":[{"client_id":"B","connected":true,"status":"online","computer_session_availability":true}, {"client_id":"C","connected":true,"status":"stale","computer_session_availability":true}],
                 "projects":[{"id":"agent:B:repo","client_id":"B","connected":true,"path":"/remote/only/repository"}, {"id":"agent:C:other","client_id":"C","connected":false,"path":"C:\\projects\\other"}],
                 "unexpected_secret":"must-not-project"}),
-        ),
+            )
+        }
         other => panic!("unexpected viewer route: {other}"),
     });
     let temp = crate::test_tempdir().unwrap();
@@ -635,6 +818,7 @@ async fn older_server_viewer_works_but_runner_transition_requires_user_identity(
             json!({}),
         ),
         "/api/runtime-console/overview" => {
+            assert_eq!(request.body, json!({}));
             (200, vec![], json!({"service":"webcodex","version":"older"}))
         }
         other => panic!("unexpected old-server viewer route: {other}"),
@@ -692,7 +876,10 @@ async fn older_server_viewer_works_but_runner_transition_requires_user_identity(
 
 #[tokio::test]
 async fn doctor_reports_viewer_auth_and_protocol_without_requiring_local_runner() {
-    let (url, requests, server) = fixture(2, |_| {
+    let (url, requests, server) = fixture(2, |request| {
+        if request.query.as_deref() != Some("include_sessions=false") {
+            return (503, vec![], json!({"error":"Session history unavailable"}));
+        }
         (
             200,
             vec![],
@@ -1018,6 +1205,51 @@ fn project_authority_check_reuses_parent_root_and_expands_only_outside_it() {
     ))
     .unwrap();
     assert!(!project_requires_authority(&anywhere, &ordinary).unwrap());
+}
+
+#[tokio::test]
+async fn confirmed_live_project_removal_accepts_a_registration_outside_setup_history() {
+    let temp = crate::test_tempdir().unwrap();
+    let selected = temp.path().join("external-registration");
+    let (url, requests, server) = fixture(4, move |request| match request.path.as_str() {
+        "/api/tools/call" if request.body["tool"] == "list_projects" => (
+            200,
+            vec![],
+            json!({"success":true,"output":{"projects":[{"id":"agent:alice-client:external","revision":"rev-1","path":selected}]}}),
+        ),
+        "/api/tools/call" if request.body["tool"] == "unregister_project" => (
+            200,
+            vec![],
+            json!({"success":true,"output":{"project":"agent:alice-client:external","outcome":"unregistered"}}),
+        ),
+        "/api/runtime-console/overview" => (
+            200,
+            vec![],
+            json!({"authenticated_user":"alice","service":"webcodex"}),
+        ),
+        "/api/runtime-console/runner" => (200, vec![], json!({"connected":true,"projects":[]})),
+        other => panic!("unexpected removal route: {other}"),
+    });
+    let store = EnvironmentStore::open(temp.path().join("environment")).unwrap();
+    atomic_private_write(
+        &store.root().join("webcodex-user-token"),
+        b"test-credential",
+    )
+    .unwrap();
+    let mut environment = record(url, None, EnvironmentMode::Join);
+    environment.username = Some("alice".into());
+    environment.runner_client_id = Some("alice-client".into());
+    store.save_environment(&environment).unwrap();
+    let mut backend = NativeEnvironment::new().unwrap();
+    backend
+        .remove_project(&store, "agent:alice-client:external", Some("rev-1"))
+        .await
+        .unwrap();
+    server.join().unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests[1].body["params"]["expected_revision"], "rev-1");
+    assert!(!store.root().join("remove-project.json").exists());
+    assert!(!store.root().join("removed-projects.json").exists());
 }
 
 #[tokio::test]

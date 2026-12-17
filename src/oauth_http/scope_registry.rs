@@ -49,6 +49,11 @@ pub(crate) fn oauth_scopes_supported() -> &'static [&'static str] {
     OAUTH_SCOPES_SUPPORTED
 }
 
+/// The public listener may delegate registered tool permissions, never account management.
+pub(crate) fn public_ingress_scope_allowed(scope: &str) -> bool {
+    oauth_scopes_supported().contains(&scope) && scope != scopes::SCOPE_ACCOUNT_MANAGE
+}
+
 /// Return scopes advertised through OAuth authorization-server discovery. This
 /// includes WebCodex permission scopes plus protocol capabilities such as
 /// `offline_access`.
@@ -72,8 +77,27 @@ pub(crate) fn normalize_oauth_scopes(
     requested: Option<&str>,
     client_allowed: &str,
 ) -> Result<String, OAuthAuthorizeError> {
-    let client_allowed: std::collections::HashSet<&str> =
-        client_allowed.split_ascii_whitespace().collect();
+    normalize_grant(requested, client_allowed, GrantPolicy::Strict)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum GrantPolicy {
+    Strict,
+    DynamicClient,
+    PublicIngress,
+}
+
+// Hosts may echo every discovered scope. Only drop known permissions outside
+// the ceiling. An empty intersection must never turn into a default grant.
+pub(super) fn normalize_grant(
+    requested: Option<&str>,
+    client_allowed: &str,
+    policy: GrantPolicy,
+) -> Result<String, OAuthAuthorizeError> {
+    let client_allowed: std::collections::HashSet<&str> = client_allowed
+        .split_ascii_whitespace()
+        .filter(|scope| policy != GrantPolicy::PublicIngress || public_ingress_scope_allowed(scope))
+        .collect();
 
     let normalized = match requested {
         Some(raw) if raw.split_ascii_whitespace().next().is_some() => {
@@ -81,6 +105,9 @@ pub(crate) fn normalize_oauth_scopes(
             for scope in raw.split_ascii_whitespace() {
                 if oauth_scopes_supported().contains(&scope) {
                     if !client_allowed.contains(scope) {
+                        if policy != GrantPolicy::Strict {
+                            continue;
+                        }
                         return Err(OAuthAuthorizeError::InvalidScope("invalid scope"));
                     }
                 } else if scope != OAUTH_OFFLINE_ACCESS_SCOPE {
@@ -94,6 +121,9 @@ pub(crate) fn normalize_oauth_scopes(
                 .copied()
                 .filter(|scope| requested_scopes.contains(scope))
                 .collect::<Vec<_>>();
+            if normalized.is_empty() && policy != GrantPolicy::Strict {
+                return Err(OAuthAuthorizeError::InvalidScope("empty scope"));
+            }
             if requested_scopes.contains(OAUTH_OFFLINE_ACCESS_SCOPE) {
                 normalized.push(OAUTH_OFFLINE_ACCESS_SCOPE);
             }
@@ -111,4 +141,19 @@ pub(crate) fn normalize_oauth_scopes(
     }
 
     Ok(normalized.join(" "))
+}
+
+pub(super) fn normalize_authorize_scopes(
+    requested: Option<&str>,
+    client: &crate::models::OAuthClientRecord,
+    public_ingress: bool,
+) -> Result<String, OAuthAuthorizeError> {
+    let policy = if public_ingress {
+        GrantPolicy::PublicIngress
+    } else if client.dynamic_registration.is_some() {
+        GrantPolicy::DynamicClient
+    } else {
+        GrantPolicy::Strict
+    };
+    normalize_grant(requested, &client.allowed_scopes, policy)
 }

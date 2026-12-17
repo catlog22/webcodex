@@ -96,3 +96,72 @@ fn normalize_oauth_scopes_treats_empty_requested_as_default() {
 
     assert_eq!(normalized, "runtime:read project:write");
 }
+
+#[test]
+fn dynamically_registered_clients_narrow_global_discovery_scopes_without_widening_authority() {
+    let (_tmp, db) = test_db();
+    let owner = seed_user(&db, "scope-owner");
+    let (mut client, _) = seed_client(&db, &owner, "manual");
+    let global = oauth_discovery_scopes_supported().join(" ");
+
+    // Existing manually registered clients keep strict allow-list semantics.
+    assert_eq!(
+        scope_registry::normalize_authorize_scopes(Some(&global), &client, false).unwrap_err(),
+        OAuthAuthorizeError::InvalidScope("invalid scope")
+    );
+
+    client.dynamic_registration = Some(crate::models::DynamicClientRegistration {
+        issuer: "https://example.test".to_string(),
+        auth_method: crate::models::DynamicClientAuth::Post,
+        refresh: true,
+    });
+    client.allowed_scopes = webcodex_core::authority::profiles::LOCAL_USER.join(" ");
+    let narrowed =
+        scope_registry::normalize_authorize_scopes(Some(&global), &client, false).unwrap();
+    assert_eq!(
+        narrowed,
+        format!("{} offline_access", client.allowed_scopes)
+    );
+    assert!(!narrowed.contains("account:manage"));
+    assert!(!narrowed.contains("computer:control"));
+
+    // Unknown scopes and a request with no permitted WebCodex permission fail closed.
+    assert_eq!(
+        scope_registry::normalize_authorize_scopes(Some("runtime:read unknown"), &client, false)
+            .unwrap_err(),
+        OAuthAuthorizeError::InvalidScope("invalid scope")
+    );
+    assert_eq!(
+        scope_registry::normalize_authorize_scopes(
+            Some("account:manage offline_access"),
+            &client,
+            false
+        )
+        .unwrap_err(),
+        OAuthAuthorizeError::InvalidScope("empty scope")
+    );
+}
+
+#[test]
+fn public_grants_filter_even_stale_allow_lists_and_never_default_after_narrowing() {
+    use scope_registry::{normalize_grant, GrantPolicy::PublicIngress};
+    let grant =
+        |request| normalize_grant(request, "account:manage project:read admin", PublicIngress);
+    assert_eq!(grant(None).unwrap(), "project:read");
+    assert_eq!(
+        grant(Some(
+            "project:read project:write account:manage offline_access"
+        ))
+        .unwrap(),
+        "project:read offline_access"
+    );
+    for request in [
+        "project:read unknown",
+        "project:read admin",
+        "project:write offline_access",
+        "offline_access",
+        "account:manage",
+    ] {
+        assert!(grant(Some(request)).is_err());
+    }
+}

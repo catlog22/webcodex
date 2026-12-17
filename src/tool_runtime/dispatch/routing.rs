@@ -99,6 +99,7 @@ impl AuthorizedDispatch<'_, '_> {
                         auth,
                         protocol_capabilities,
                         context.discovery_tools.as_ref(),
+                        correlation,
                     )
                     .await
             }

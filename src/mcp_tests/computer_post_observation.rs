@@ -157,8 +157,21 @@ async fn computer_post_observation_public_adapters_preserve_legacy_and_completed
                     args["observe_after"] = json!({"action":"accessibility_tree"});
                 }
                 let mut call = Box::pin(invoke(&service, &token, mcp, args));
+                // Drive the call (including its asynchronous auth hop) until
+                // the single action is admitted; the call then parks waiting
+                // for the Runner result.
+                let request = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    loop {
+                        let _ = futures_util::poll!(call.as_mut());
+                        if let Some(request) = poll(&runtime).await {
+                            break request;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("timed out waiting for the admitted computer action");
                 assert!(futures_util::poll!(call.as_mut()).is_pending());
-                let request = poll(&runtime).await.expect("one admitted action");
                 assert_eq!(
                     request.kind,
                     if action == "press" {

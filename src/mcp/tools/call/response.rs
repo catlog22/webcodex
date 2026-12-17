@@ -33,7 +33,6 @@ impl RuntimeResponse {
         } = self;
         let work_result_thread_panel = surface.work_result_thread_context.is_some();
         let work_result_thread_context = surface.work_result_thread_context;
-        let runtime = context.runtime;
         let stateless_2026 = context.stateless_2026;
         let app_enabled = context.app_enabled;
         let server_mcp_apps_enabled = context.server_mcp_apps_enabled;
@@ -91,12 +90,12 @@ impl RuntimeResponse {
                 &mut result,
                 stateless_2026 && context.surface != crate::mcp::request_policy::McpSurface::Cli,
             );
-            if context.surface == crate::mcp::request_policy::McpSurface::Cli {
-                crate::mcp::cli::project_manifest(&mut result, context.default_project.is_some());
-            }
             context
                 .exposure
                 .project_manifest(&mut result, context.surface, stateless_2026);
+            if context.surface == crate::mcp::request_policy::McpSurface::Cli {
+                crate::mcp::cli::project_manifest(&mut result, context.default_project.is_some());
+            }
         }
         project_job_terminal_resume_suggested_call(
             app_enabled
@@ -105,9 +104,18 @@ impl RuntimeResponse {
             &mut result,
         );
         project_tool_result_suggested_calls(tool_name, &mut result, &|target| {
-            context
+            let route = context
                 .exposure
-                .route(context.surface, target, stateless_2026)
+                .route(context.surface, target, stateless_2026);
+            if context.surface == crate::mcp::request_policy::McpSurface::Cli {
+                crate::mcp::cli::default_project_route(
+                    target,
+                    route,
+                    context.default_project.is_some(),
+                )
+            } else {
+                route
+            }
         });
         // App display consumes the existing observation shape before the Host view
         // separates details. Keep only its bounded projection, not another log copy.
@@ -136,7 +144,7 @@ impl RuntimeResponse {
             artifact_presentation,
             result,
             resource_tool_call,
-            runtime.runtime_info.mcp_text_json_compat_enabled,
+            context.text_json_compat,
             result_presentation,
         ) {
             resources::McpResourceToolResultAdaptation::Framed(value) => value,
@@ -146,7 +154,7 @@ impl RuntimeResponse {
                 // continuation protocol data out of ordinary model tool results.
                 mcp_runtime_tool_result_fallback(
                     result,
-                    runtime.runtime_info.mcp_text_json_compat_enabled,
+                    context.text_json_compat,
                     result_presentation,
                 )
             }

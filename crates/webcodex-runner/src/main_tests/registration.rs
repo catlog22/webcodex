@@ -214,6 +214,7 @@ fn computer_register_request_announces_platform_capabilities_and_generation() {
     assert!(caps.lsp_read_only_navigation);
     assert!(caps.lsp_call_hierarchy);
     assert!(caps.project_lifecycle);
+    assert!(caps.project_settings_update);
     assert!(caps.project_path_registration);
     assert_eq!(
         caps.project_format_v1,
@@ -283,6 +284,7 @@ fn computer_register_request_announces_platform_capabilities_and_generation() {
     assert_eq!(caps.computer_letter_shortcuts, cfg!(windows));
     assert_eq!(caps.computer_selection, cfg!(windows));
     assert_eq!(caps.computer_scroll, cfg!(windows));
+    assert_eq!(caps.computer_minimized_windows, cfg!(windows));
     assert_eq!(caps.computer_key_chords, cfg!(windows));
     assert_eq!(
         caps.computer_window_activate,

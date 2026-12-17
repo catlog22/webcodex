@@ -77,6 +77,66 @@ impl Database {
         Ok(deleted)
     }
 
+    /// Batched variant of [`Self::purge_stale_auth_rows`] for long-running
+    /// operation: identical predicates, but each table loses at most
+    /// `per_table_limit` rows per call, so a large backlog shrinks over
+    /// consecutive calls without any single unbounded bulk delete holding the
+    /// writer connection. Every denied row is rejected on presentation whether
+    /// its row is present (revoked/expired classification) or already purged
+    /// (unknown token), so the cleanup does not weaken the auth contract.
+    /// Returns the number of rows deleted in this call.
+    pub fn purge_stale_auth_rows_batch(
+        &self,
+        now: i64,
+        per_table_limit: i64,
+    ) -> anyhow::Result<usize> {
+        // Inline the (validated, positive) limit: DELETE .. LIMIT needs a
+        // compile-time SQLite option, the rowid subquery form does not.
+        let limit = per_table_limit.max(1);
+        let conn = self.lock_connection(crate::StoreDomain::Core);
+        let mut deleted = 0usize;
+        let tables: [(&str, &str, bool); 6] = [
+            (
+                "oauth_authorization_codes",
+                "expires_at <= ?1 OR used_at IS NOT NULL OR revoked_at IS NOT NULL",
+                true,
+            ),
+            (
+                "oauth_access_tokens",
+                "expires_at <= ?1 OR revoked_at IS NOT NULL",
+                true,
+            ),
+            (
+                "oauth_refresh_tokens",
+                "expires_at <= ?1 OR revoked_at IS NOT NULL",
+                true,
+            ),
+            (
+                "pairing_codes",
+                "expires_at <= ?1 OR used_at IS NOT NULL",
+                true,
+            ),
+            (
+                "api_keys",
+                "revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ?1)",
+                true,
+            ),
+            ("account_credentials", "revoked_at IS NOT NULL", false),
+        ];
+        for (table, predicate, binds_now) in tables {
+            let sql = format!(
+                "DELETE FROM {table} WHERE rowid IN
+                 (SELECT rowid FROM {table} WHERE ({predicate}) LIMIT {limit})"
+            );
+            deleted += if binds_now {
+                conn.execute(&sql, rusqlite::params![now])?
+            } else {
+                conn.execute(&sql, [])?
+            };
+        }
+        Ok(deleted)
+    }
+
     fn init_tables(&self) -> anyhow::Result<()> {
         let mut conn = self.lock_connection(crate::StoreDomain::Schema);
         conn.execute_batch(include_str!("workspace_tasks.sql"))?;
@@ -441,6 +501,20 @@ impl Database {
                     tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN admin_authority INTEGER NOT NULL DEFAULT 0 CHECK(admin_authority IN (0, 1));"))?;
                 }
             }
+            if !table_columns(&tx, "oauth_clients")?
+                .iter()
+                .any(|name| name == "dynamic_registration")
+            {
+                tx.execute_batch(
+                    "ALTER TABLE oauth_clients ADD COLUMN dynamic_registration TEXT
+                    CHECK(dynamic_registration IS NULL OR
+                        owner_user_id IS NOT NULL);",
+                )?;
+            }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_oauth_clients_dynamic ON oauth_clients(created_at)
+                WHERE dynamic_registration IS NOT NULL;",
+            )?;
             if !table_columns(&tx, "pairing_codes")?
                 .iter()
                 .any(|column| column == "runner_capabilities")
@@ -552,6 +626,11 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_action_events_window_meaningful_completed
                 ON action_events(client_window_key, window_ended_at_ms DESC, event_id DESC)
                 WHERE window_meaningful = 1 AND window_started_at_ms IS NOT NULL AND window_ended_at_ms IS NOT NULL;
+
+            CREATE INDEX IF NOT EXISTS idx_action_events_chatgpt_check
+                ON action_events(principal_user_id, json_extract(ids_json, '$.status_runner_sha256'), window_ended_at_ms DESC)
+                WHERE operation='get_runtime_status' AND client_window_source='openai-session'
+                  AND json_valid(ids_json) AND status='success';
 
             CREATE INDEX IF NOT EXISTS idx_action_events_recent_peer
                 ON action_events(principal_correlation_kind, principal_correlation_id,
@@ -910,7 +989,7 @@ impl Database {
 
 // These columns are present after normal v0.4.6 initialization. Entirely absent
 // domains can still be created; existing older tables must use that bridge first.
-fn validate_supported_domain_schemas(conn: &Connection) -> anyhow::Result<()> {
+pub(super) fn validate_supported_domain_schemas(conn: &Connection) -> anyhow::Result<()> {
     const REQUIRED_COLUMNS: &[(&str, &[&str])] = &[
         ("wc_agent_waits", &["mode", "goal_id"]),
         (
@@ -948,7 +1027,7 @@ fn validate_supported_domain_schemas(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn table_columns(conn: &Connection, table: &str) -> anyhow::Result<Vec<String>> {
+pub(crate) fn table_columns(conn: &Connection, table: &str) -> anyhow::Result<Vec<String>> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
     let mut cols = Vec::new();

@@ -49,6 +49,7 @@ services. [Lifecycle and compatibility details](implementation/personal-environm
 | `status --json` / `doctor --json` | Inspect saved configuration, Server reachability, Runner/project readiness, and structured diagnostics. |
 | `start COMPONENT` / `stop COMPONENT` / `restart COMPONENT` | Explicitly manage an environment-owned `server`, `runner`, or standalone `tunnel`; use `--profile NAME` for a named standalone Tunnel. |
 | `configure-tunnel [PROFILE] --host embedded\|standalone [--credentials-file PATH]` | Create a named profile directly under the Server lifecycle or as a separate service. Credentials come only from hidden input or a protected file. |
+| `configure-tunnel PROFILE --expected-revision N --protocol auto\|http2\|quic` | Select the Cloudflare Named transport for the next launch. Omitting this option preserves the saved choice and defaults to auto for new profiles. |
 | `tunnel-status [PROFILE]` | Inspect the exact profile identity, owner, readiness and whether an explicit Server restart is required. |
 | `tunnel-host PROFILE --host embedded\|standalone` | Transfer an existing profile only after the previous owner is cleanly stopped and, for standalone, uninstalled. |
 | `repair-user-credential [--token-file PATH]` | Verify and replace the saved user credential without pairing or changing service state. |
@@ -167,6 +168,16 @@ Model-facing registration requires preconfigured network authority even with
 `allow_cwd_anywhere = true`; use a direct path without `..` components.
 Creating new network projects with `create_project` remains unsupported.
 
+On Windows, background project inventory lists registrations under `\\wsl.localhost` and
+`\\wsl$` from the saved configuration. Git status and the canonical root fingerprint
+are omitted to keep the distribution asleep. Explicit registration and project tasks
+can start the selected distribution and check the actual path. Unregistering a
+project preserves its file access grant, which can be revoked separately in Desktop.
+After a Server restart, the original Project Ref can list the caller’s bound Session
+history while WSL is stopped. During a Runner-first upgrade, the Runner supplies
+the canonical root to older Servers so existing Sessions keep their identity.
+Background root checks stop once both components support deferred inventory.
+
 Root login also provides a foreground Runner command, with a warning that project
 commands run as root. On Linux its system-service installation command includes
 `--allow-root-runner`. The same login credentials are reused.
@@ -206,6 +217,42 @@ keep their detached-process behavior when `--scope` is omitted.
 | `webcodex server status` | Check authoritative socket/service state, HTTP reachability, and build revisions |
 | `webcodex server logs` | Read the Server service journal |
 | `webcodex server uninstall` | Stop, disable, and remove the managed socket/service pair |
+
+#### Offline status audit cleanup
+
+For installations with large historical runtime snapshots, stop the local Server
+(including socket activation or automatic restart) and close database viewers.
+Use the matching Server executable as the database owner. Confirm the absolute
+path to the existing database in a private, writable directory. Desktop lists
+the configured path under **Settings → Configuration and data**.
+
+```sh
+webcodex-server clean-status-audit "/absolute/path/webcodex.db"
+webcodex-server clean-status-audit "/absolute/path/webcodex.db" --apply
+```
+
+The first command previews the match count and logical summary bytes saved.
+Review these before running the second command. Each invocation scans the
+current file. Only successful legacy HTTP status snapshots with a recognizable
+WebCodex output are eligible. Invalid JSON, duplicate output fields and summaries
+over 1 MiB are skipped. Only the top-level `output` is removed. Events, links,
+other summary fields, MCP records and failures remain.
+
+Allow space for a full backup beside the database and temporary SQLite files.
+Before changing records, the tool creates and checks a private
+`webcodex-before-audit-*.db` copy. Protect it like the original, including
+its credentials. Ignore unfinished `.partial` files. Updates commit in batches
+of up to 128 events. If interrupted, keep the first verified backup and preview
+again before resuming. A later backup may already include earlier batches.
+
+SQLite reuses freed pages. To shrink the file, append `--vacuum` to the
+`--apply` command, either immediately or later. This rebuilds the database
+when free pages exist and may need substantial additional disk space. A rebuild
+failure leaves committed batches in place. Preview again to verify zero remaining
+matches, then restart the Server and check audit history. The backup still
+occupies disk space until moved to private storage or retired. Restoring it
+reverts the entire database, including later changes. Keep the Server offline
+and preserve the current database and its WAL files separately before recovery.
 
 ## Controller (CLI management tool)
 

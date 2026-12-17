@@ -27,12 +27,20 @@ pub(crate) fn require_authority(
     };
     let origin = url::Url::parse(&entry.origin)
         .map_err(|_| (503, "ingress_unavailable", "public ingress unavailable"))?;
-    let host = req
-        .headers()
-        .get("host")
-        .and_then(|value| value.to_str().ok())
-        .or_else(|| req.uri().authority().map(|authority| authority.as_str()))
-        .ok_or((400, "invalid_request_authority", "invalid Host header"))?;
+    if req.headers().get_all("host").iter().count() > 1
+        || req.headers().get_all("origin").iter().count() > 1
+    {
+        return Err((
+            400,
+            "invalid_request_authority",
+            "ambiguous Host or Origin header",
+        ));
+    }
+    let invalid_host = (400, "invalid_request_authority", "invalid Host header");
+    let host = match req.headers().get("host") {
+        Some(value) => value.to_str().map_err(|_| invalid_host)?,
+        None => req.uri().authority().ok_or(invalid_host)?.as_str(),
+    };
     let requested = url::Url::parse(&format!("https://{host}"))
         .map_err(|_| (400, "invalid_request_authority", "invalid Host header"))?;
     if requested.origin() != origin.origin()
@@ -93,6 +101,15 @@ pub(crate) fn require_json_authority(
     Ok(())
 }
 
+pub(crate) fn client_allowed(db: &crate::Database, depot: &Depot, client_id: &str) -> bool {
+    match entry(depot) {
+        Some(entry) => db
+            .oauth_client_matches_public_ingress(client_id, &entry.fence())
+            .unwrap_or(false),
+        None => matches!(db.oauth_client_public_ingress_entry_id(client_id), Ok(None)),
+    }
+}
+
 /// Attached directly to matched OAuth routes on both listeners. Route matching
 /// owns path normalization, so URI aliases cannot skip the audience check.
 pub(crate) enum ClientIngressGate {
@@ -135,15 +152,8 @@ impl Handler for ClientIngressGate {
             }
         }
         if let Some(client_id) = client_id {
-            let allowed = crate::auth::get_db(depot).is_some_and(|db| match entry(depot) {
-                Some(entry) => db
-                    .oauth_client_matches_public_ingress(&client_id, &entry.fence())
-                    .unwrap_or(false),
-                None => matches!(
-                    db.oauth_client_public_ingress_entry_id(&client_id),
-                    Ok(None)
-                ),
-            });
+            let allowed =
+                crate::auth::get_db(depot).is_some_and(|db| client_allowed(&db, depot, &client_id));
             if !allowed {
                 res.status_code(StatusCode::BAD_REQUEST);
                 res.headers_mut().insert(
@@ -162,18 +172,27 @@ impl Handler for ClientIngressGate {
 pub(crate) async fn authenticate_mcp(
     req: &Request,
     depot: &Depot,
-    config: &crate::Config,
+    config: &Arc<crate::Config>,
     db: Option<&Arc<crate::Database>>,
 ) -> Option<crate::auth::AuthContext> {
     let entry = entry(depot)?;
     let token = crate::auth::bearer_token(req)?;
-    crate::auth::tokens::OAuth2Verifier::verify_for_ingress(
-        config,
-        db,
-        &token,
-        Some(&entry.fence()),
-    )
+    // Same blocking-pool discipline as the shared verifier chain: the OAuth2
+    // ingress check is synchronous SQLite work on the shared writer
+    // connection. Failures (including a lost blocking task) reject.
+    let config = config.clone();
+    let db = db.cloned();
+    let entry = entry.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::auth::tokens::OAuth2Verifier::verify_for_ingress_sync(
+            &config,
+            db.as_ref(),
+            &token,
+            Some(&entry),
+        )
+    })
     .await
+    .unwrap_or_else(|error| Err(format!("ingress verification task failed: {error}")))
     .ok()
     .flatten()
 }

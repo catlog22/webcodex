@@ -15,7 +15,7 @@ fn inventory(
         visible_projects: &allowed,
         principal,
         caller: Some(("username", "alice")),
-        managed_oauth_identity: None,
+        managed_oauth_visibility: None,
         management,
         projects,
         window_key: None,
@@ -38,6 +38,7 @@ fn window_inventory_backfills_oauth_attribution_without_widening_principal_or_pr
         ("foreign-user", "other", "client", None, 20),
         ("foreign-client", "owner", "other", None, 30),
         ("denied-project", "owner", "client", Some("hidden"), 40),
+        ("missing-client", "owner", "", None, 50),
     ] {
         let mut row = event(id, id, id, "", time);
         row.project = project.map(str::to_string);
@@ -56,41 +57,110 @@ fn window_inventory_backfills_oauth_attribution_without_widening_principal_or_pr
     drop(db);
     for _ in 0..2 {
         let db = Database::open(&path).unwrap();
-        let page = |principal, identity, allowed: &[String]| {
-            db.read_window_inventory(WindowInventoryQuery {
-                principal,
-                caller: Some(("oauth2", "renewed-token")),
-                managed_oauth_identity: identity,
-                management: true,
-                visible_projects: allowed,
-                projects: None,
-                window_key: None,
-                query: "",
-                live: &[],
-                offset: 0,
-                limit: 10,
-            })
-            .unwrap()
-        };
-        let own = page(None, Some(("owner", "client")), &[]);
+        let page =
+            |principal, identity: Option<crate::WindowOAuthVisibility>, allowed: &[String]| {
+                db.read_window_inventory(WindowInventoryQuery {
+                    principal,
+                    caller: Some(("oauth2", "renewed-token")),
+                    managed_oauth_visibility: identity.as_ref(),
+                    management: true,
+                    visible_projects: allowed,
+                    projects: None,
+                    window_key: None,
+                    query: "",
+                    live: &[],
+                    offset: 0,
+                    limit: 10,
+                })
+                .unwrap()
+            };
+        let own = page(
+            None,
+            Some(crate::WindowOAuthVisibility::Client {
+                user_id: "owner".into(),
+                client_id: "client".into(),
+            }),
+            &[],
+        );
         assert_eq!(own.total, 1);
         assert_eq!(own.rows[0].client_window_key, "own");
         assert_eq!(
-            page(None, Some(("owner", "client")), &["hidden".into()]).total,
+            page(
+                None,
+                Some(crate::WindowOAuthVisibility::Client {
+                    user_id: "owner".into(),
+                    client_id: "client".into()
+                }),
+                &["hidden".into()]
+            )
+            .total,
             2
         );
         assert_eq!(page(None, None, &[]).total, 0);
+        let owner = crate::WindowOAuthVisibility::User {
+            user_id: "owner".into(),
+        };
+        let owned = page(None, Some(owner.clone()), &[]);
+        assert_eq!(owned.total, 2);
+        assert_eq!(
+            owned
+                .rows
+                .iter()
+                .map(|row| row.client_window_key.as_str())
+                .collect::<Vec<_>>(),
+            ["foreign-client", "own"]
+        );
+        assert_eq!(page(None, Some(owner.clone()), &["hidden".into()]).total, 3);
+        assert_eq!(
+            page(Some(("oauth2", "renewed-token")), Some(owner), &[]).total,
+            0
+        );
         assert_eq!(
             page(
-                Some(("oauth2", "renewed-token")),
-                Some(("owner", "client")),
+                None,
+                Some(crate::WindowOAuthVisibility::User {
+                    user_id: " ".into()
+                }),
                 &[]
             )
             .total,
             0
         );
         assert_eq!(
-            page(None, Some(("owner", "other")), &[]).rows[0].client_window_key,
+            page(
+                None,
+                Some(crate::WindowOAuthVisibility::Client {
+                    user_id: "owner".into(),
+                    client_id: "".into()
+                }),
+                &[]
+            )
+            .total,
+            0
+        );
+        assert_eq!(
+            page(
+                Some(("oauth2", "renewed-token")),
+                Some(crate::WindowOAuthVisibility::Client {
+                    user_id: "owner".into(),
+                    client_id: "client".into()
+                }),
+                &[]
+            )
+            .total,
+            0
+        );
+        assert_eq!(
+            page(
+                None,
+                Some(crate::WindowOAuthVisibility::Client {
+                    user_id: "owner".into(),
+                    client_id: "other".into()
+                }),
+                &[]
+            )
+            .rows[0]
+                .client_window_key,
             "foreign-client"
         );
         let rows = db.list_window_activity_events("own", None, 10).unwrap();
@@ -107,7 +177,7 @@ fn window_inventory_backfills_oauth_attribution_without_widening_principal_or_pr
                 .query_row("SELECT COUNT(*) FROM action_events", [], |row| row
                     .get::<_, i64>(0))
                 .unwrap(),
-            4
+            5
         );
     }
 }
@@ -385,4 +455,96 @@ fn window_inventory_query_benchmark() {
             eprintln!("WINDOW_INVENTORY windows={windows} events_per_window={history} cells={cell_count} legacy_history_queries={} after_history_queries=0 inventory_statements=1 before_ms={:.3} after_ms={:.3}",windows*3,before.as_secs_f64()*1000.,after.as_secs_f64()*1000.);
         }
     }
+}
+
+#[test]
+fn concurrent_external_writer_preserves_audit_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("audit-contention.db");
+    let db = Database::open(&path).unwrap();
+    seed_session(&db);
+    db.conn_for_tests()
+        .execute_batch("CREATE TABLE competing_write(id INTEGER PRIMARY KEY);")
+        .unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let peer = barrier.clone();
+    let worker = std::thread::spawn(move || {
+        let mut conn = rusqlite::Connection::open(path).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        peer.wait();
+        for id in 0..128 {
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            tx.execute("INSERT INTO competing_write VALUES (?1)", [id])
+                .unwrap();
+            tx.commit().unwrap();
+            std::thread::yield_now();
+        }
+    });
+    barrier.wait();
+    for n in 0..128 {
+        append(
+            &db,
+            event(&format!("event-{n}"), "window", "alice", "a", n + 100),
+            &[],
+        );
+    }
+    worker.join().unwrap();
+    let conn = db.conn_for_tests();
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM action_events", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        128
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT total_actions FROM action_sessions WHERE session_id='audit-session'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        128
+    );
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM competing_write", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        128
+    );
+}
+
+#[test]
+fn production_busy_timeout_is_not_multiplied_by_audit_acquisition() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("audit-timeout.db");
+    let db = Database::open(&path).unwrap();
+    seed_session(&db);
+    let mut peer = rusqlite::Connection::open(&path).unwrap();
+    let lock = peer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let item = event("blocked-event", "window", "alice", "a", 100);
+    let started = std::time::Instant::now();
+    let err = db
+        .append_action_event_and_update_session(&item, &[], 1, 0, 0, 0, 1, 0, 0)
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(err.to_string().contains("database is locked"), "{err}");
+    assert!(
+        elapsed >= std::time::Duration::from_secs(4)
+            && elapsed < std::time::Duration::from_secs(12),
+        "{elapsed:?}"
+    );
+    lock.commit().unwrap();
+    append(&db, item, &[]);
+    let conn = db.conn_for_tests();
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM action_events", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
 }

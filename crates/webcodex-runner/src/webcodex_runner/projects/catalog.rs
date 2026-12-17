@@ -85,6 +85,14 @@ pub(crate) fn parse_runner_project_toml(content: &str) -> Result<RunnerProjectFi
     project.name = trim_optional(project.name);
     project.kind = trim_optional(project.kind);
     project.registration_source = trim_optional(project.registration_source);
+    project.registration_incarnation = trim_optional(project.registration_incarnation);
+    if project
+        .registration_incarnation
+        .as_deref()
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
+    {
+        return Err("invalid project registration incarnation".to_string());
+    }
     project.description = trim_optional(project.description);
     project.managed_source = trim_optional(project.managed_source);
     project.managed_source_project_id = trim_optional(project.managed_source_project_id);
@@ -177,7 +185,10 @@ pub(crate) fn find_project_shell_context(
     load_runner_project_shell_contexts_from_dir(project_registry_dir)
         .into_iter()
         .filter_map(|project| {
-            let project_path = PathBuf::from(&project.path).canonicalize().ok()?;
+            let project_path = webcodex_runner_config::paths::canonicalize_project_candidate(
+                Path::new(&project.path),
+                &cwd,
+            )?;
             // Windows filesystems are case-insensitive and `canonicalize` may
             // return `\\?\`-prefixed paths, so containment uses the shared
             // path identity rules instead of raw `==`/`starts_with`.
@@ -369,7 +380,7 @@ pub(super) fn run_git_bounded_with_program(
     // ManagedChild owns the whole Git process tree: a private process group on
     // Unix, a kill-on-close Job Object on Windows. Spawn remains direct process
     // spawning with the standard Command spawn failure semantics.
-    let mut child = match ManagedChild::spawn(&mut command) {
+    let mut child = match ManagedChild::spawn_background(&mut command) {
         Ok(child) => child,
         Err(error) => return Err(format!("failed to spawn git: {error}")),
     };
@@ -554,15 +565,21 @@ fn runner_project_summary_with_shutdown(
     // identity. Report the actual root, not a mutable symlink alias, so a
     // retargeted project registration cannot inherit another repository's
     // current Workflow Session.
-    let canonical_root = canonicalize_existing(Path::new(&project.path))
-        .ok()
-        .filter(|path| path.is_dir());
+    let path = Path::new(&project.path);
+    let probe = webcodex_runner_config::paths::project_path_probe_allowed(path, None);
+    let canonical_root = if probe {
+        canonicalize_existing(path)
+            .ok()
+            .filter(|path| path.is_dir())
+    } else {
+        None
+    };
     let root_fingerprint = canonical_root.as_deref().map(project_root_fingerprint);
     let resolved_path = canonical_root
         .unwrap_or_else(|| PathBuf::from(&project.path))
         .to_string_lossy()
         .to_string();
-    let (git_branch, git_head, git_dirty) = if include_git {
+    let (git_branch, git_head, git_dirty) = if probe && include_git {
         let branch = run_git_capture(
             &resolved_path,
             &["rev-parse", "--abbrev-ref", "HEAD"],
@@ -585,6 +602,7 @@ fn runner_project_summary_with_shutdown(
     // temporarily project that sentinel on the wire when there is no genuine
     // project kind. New Servers ignore it in favor of `registration_source`.
     RunnerProjectSummary {
+        deferred_root_path: (!probe).then(|| project.path.clone()),
         id: project.id.clone(),
         name: project.name.clone().or_else(|| Some(project.id.clone())),
         path: resolved_path,
@@ -595,6 +613,7 @@ fn runner_project_summary_with_shutdown(
         hooks,
         disabled: project.disabled,
         revision: Some(project_revision(project)),
+        registration_incarnation: project.registration_incarnation.clone(),
         root_fingerprint,
         lineage: project_lineage(project),
         git_branch,
@@ -629,8 +648,43 @@ fn warn_empty_hook_commands(source: &Path, project: &RunnerProjectFile) {
     }
 }
 
+/// Upgrade a readable pre-incarnation TOML exactly once, before advertising it
+/// to the Server. This preserves a stable registration across Runner restarts
+/// without trusting an old path-only Session as live execution authority.
+/// On any write failure the Project stays undiscoverable, rather than exposing
+/// an ephemeral incarnation that would rotate on every refresh.
+fn load_runner_project_with_incarnation(file: &Path) -> Result<RunnerProjectFile, String> {
+    let _guard = super::project_registry_write_lock()
+        .lock()
+        .map_err(|_| "project registry lock poisoned".to_string())?;
+    let content = std::fs::read_to_string(file).map_err(|error| format!("read failed: {error}"))?;
+    let project = parse_runner_project_toml(&content)?;
+    if project.registration_incarnation.is_some() {
+        return Ok(project);
+    }
+    if std::fs::symlink_metadata(file)
+        .map_err(|error| format!("metadata failed: {error}"))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err("legacy Project symlink cannot be upgraded safely".to_string());
+    }
+    let incarnation = uuid::Uuid::new_v4();
+    // Prepend the top-level key so TOML records ending in [hooks] or another
+    // table retain their exact table scope and hand-authored contents.
+    let updated = format!("registration_incarnation = \"{incarnation}\"\n{content}");
+    let upgraded = parse_runner_project_toml(&updated)?;
+    super::lifecycle::write_existing_project_atomic(file, &updated)?;
+    eprintln!(
+        "webcodex-runner project: migrated legacy registration {}",
+        file.display()
+    );
+    Ok(upgraded)
+}
+
 fn load_runner_project_summaries_from_dir_with_shutdown(
     dir: &Path,
+    include_git: bool,
     shutdown: Option<&AtomicBool>,
 ) -> Vec<RunnerProjectSummary> {
     let entries = match std::fs::read_dir(dir) {
@@ -661,18 +715,7 @@ fn load_runner_project_summaries_from_dir_with_shutdown(
         if shutdown.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
             break;
         }
-        let content = match std::fs::read_to_string(&file) {
-            Ok(content) => content,
-            Err(e) => {
-                eprintln!(
-                    "webcodex-runner project warning: failed to read {}: {}",
-                    file.display(),
-                    e
-                );
-                continue;
-            }
-        };
-        let project = match parse_runner_project_toml(&content) {
+        let project = match load_runner_project_with_incarnation(&file) {
             Ok(project) => project,
             Err(e) => {
                 eprintln!(
@@ -693,7 +736,10 @@ fn load_runner_project_summaries_from_dir_with_shutdown(
         }
         warn_empty_hook_commands(&file, &project);
         projects.push(runner_project_summary_with_shutdown(
-            &project, updated_at, true, shutdown,
+            &project,
+            updated_at,
+            include_git,
+            shutdown,
         ));
     }
     projects.sort_by(|a, b| a.id.cmp(&b.id));
@@ -701,11 +747,28 @@ fn load_runner_project_summaries_from_dir_with_shutdown(
 }
 
 pub(crate) fn load_runner_project_summaries_from_dir(dir: &Path) -> Vec<RunnerProjectSummary> {
-    load_runner_project_summaries_from_dir_with_shutdown(dir, None)
+    load_runner_project_summaries_from_dir_with_shutdown(dir, true, None)
+}
+
+/// The validated registration catalog without any Git probe. Absent Git fields
+/// mean unknown or pending, never a clean or empty repository.
+pub(crate) fn load_runner_project_metadata(
+    cfg: &RunnerConfig,
+    shutdown: Option<&AtomicBool>,
+) -> Vec<RunnerProjectSummary> {
+    load_runner_project_catalog(cfg, false, shutdown)
 }
 
 fn load_runner_project_summaries(
     cfg: &RunnerConfig,
+    shutdown: Option<&AtomicBool>,
+) -> Vec<RunnerProjectSummary> {
+    load_runner_project_catalog(cfg, true, shutdown)
+}
+
+fn load_runner_project_catalog(
+    cfg: &RunnerConfig,
+    include_git: bool,
     shutdown: Option<&AtomicBool>,
 ) -> Vec<RunnerProjectSummary> {
     // Loaded configs always carry a materialized project_registry_dir; a bare
@@ -718,7 +781,7 @@ fn load_runner_project_summaries(
             return Vec::new();
         }
     };
-    load_runner_project_summaries_from_dir_with_shutdown(&dir, shutdown)
+    load_runner_project_summaries_from_dir_with_shutdown(&dir, include_git, shutdown)
 }
 
 impl RunnerProjectCache {
@@ -966,6 +1029,94 @@ mod git_lifecycle_tests {
         assert!(
             started.elapsed() < BOUNDEDNESS_LIMIT,
             "normal completion was not bounded"
+        );
+    }
+
+    #[cfg(all(windows, feature = "runner-real-process-tests"))]
+    #[test]
+    #[ignore = "runner real-process lane: observes the native console of an inventory child"]
+    fn runner_real_process_git_and_ssh_probes_do_not_allocate_a_console() {
+        const CHILD: &str = "WEBCODEX_TEST_CONSOLELESS_INVENTORY_PARENT";
+        if std::env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("1")) {
+            // A test run from a terminal can silently inherit that console.
+            // Re-enter with no console, matching a GUI/service-owned Runner.
+            let output = tempfile::tempdir().unwrap();
+            let stdout = output.path().join("stdout");
+            let stderr = output.path().join("stderr");
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "webcodex_runner::projects::catalog::git_lifecycle_tests::runner_real_process_git_and_ssh_probes_do_not_allocate_a_console",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .stdin(Stdio::null())
+                .stdout(std::fs::File::create(&stdout).unwrap())
+                .stderr(std::fs::File::create(&stderr).unwrap());
+            let mut owner = ManagedChild::spawn_with_options(
+                &mut command,
+                webcodex_process::SpawnOptions {
+                    windows_creation_flags: windows_sys::Win32::System::Threading::DETACHED_PROCESS,
+                    ..Default::default()
+                },
+            )
+            .expect("spawn consoleless inventory owner");
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let status = loop {
+                if let Some(status) = owner.try_wait().unwrap() {
+                    break status;
+                }
+                if Instant::now() >= deadline {
+                    owner.terminate_tree().unwrap();
+                    owner.wait().unwrap();
+                    panic!("consoleless inventory owner exceeded its deadline");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert!(
+                status.success(),
+                "consoleless inventory regression failed:\n{}\n{}",
+                std::fs::read_to_string(stdout).unwrap(),
+                std::fs::read_to_string(stderr).unwrap()
+            );
+            return;
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetConsoleProcessList(process_list: *mut u32, process_count: u32) -> u32;
+        }
+        let mut process = 0u32;
+        assert_eq!(
+            unsafe { GetConsoleProcessList(&mut process, 1) },
+            0,
+            "the fixture parent must have no console to reproduce a GUI launch"
+        );
+        let cwd = tempfile::tempdir().unwrap();
+        let program = helper_binary();
+        let output = run_git_bounded_with_program(
+            &program.to_string_lossy(),
+            cwd.path(),
+            &["console-probe"],
+            Duration::from_secs(10),
+            None,
+        )
+        .expect("inventory probe must complete");
+        assert_eq!(output.status.code(), Some(37));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("CONSOLE_WINDOW=false"),
+            "background inventory children must not create a console window: {stdout}"
+        );
+        assert!(stdout.contains("STDIN_BYTES=0"), "{stdout}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("CONSOLE_PROBE_STDERR"));
+        assert!(
+            crate::webcodex_runner::ssh::probe_ssh_version(program.as_os_str())
+                .expect("SSH capability version probe must complete")
+                .success(),
+            "background SSH capability probes must not create a console window"
         );
     }
 

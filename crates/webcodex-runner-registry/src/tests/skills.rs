@@ -6,27 +6,17 @@ use webcodex_core::runner_skill::RunnerSkillRequest;
 
 fn skill_registration(instance: &str, runtime: bool, management: bool) -> RunnerRegisterRequest {
     current_runner_registration(RunnerRegisterRequest {
-        computer_session_availability: None,
-        computer_control_epoch: None,
-        client_id: "skill-runner".to_string(),
-        runner_instance_id: instance.to_string(),
-        runner_protocol_generation: crate::runner_protocol::RUNNER_PROTOCOL_GENERATION_V2,
-        display_name: None,
         owner: Some("alice".to_string()),
-        hostname: None,
-        capabilities: RunnerCapabilities {
-            skill_runtime: runtime,
-            skill_management: management,
-            ..Default::default()
-        },
-        host_context: None,
-        policy: None,
-        process_started_at: None,
-        build: None,
-        job_concurrency_limit: None,
-        job_inventory: None,
-        coding_agent_providers: None,
-        coding_agent_inventory: None,
+        ..runner_registration_request(
+            "skill-runner".to_string(),
+            instance.to_string(),
+            crate::runner_protocol::RUNNER_PROTOCOL_GENERATION_V2,
+            RunnerCapabilities {
+                skill_runtime: runtime,
+                skill_management: management,
+                ..Default::default()
+            },
+        )
     })
 }
 
@@ -78,6 +68,30 @@ async fn skill_enqueue_requires_exact_instance_and_independent_runtime_managemen
     assert!(matches!(
         stale_error,
         EnqueueRunnerSkillError::RunnerChanged { .. }
+    ));
+
+    let metadata_error = registry
+        .enqueue_runner_skill_typed(
+            "skill-runner",
+            "instance-a",
+            RunnerSkillRequest::ResourceMetadata {
+                skill_id: "wc_skill_qqqqqqqqqqqqqqqqqqqqqg".to_string(),
+                expected_source: webcodex_core::runner_skill::RunnerSkillSource::Configured,
+                path: "scripts/check.py".to_string(),
+                expected_package_revision: None,
+                expected_definition_revision: "a".repeat(64),
+            },
+            Some(&auth),
+            "test".to_string(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        metadata_error,
+        EnqueueRunnerSkillError::UnsupportedCapability {
+            capability: "skill_resource_metadata",
+            ..
+        }
     ));
 
     let management_error = registry

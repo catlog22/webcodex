@@ -169,6 +169,8 @@ pub struct RuntimeInfo {
     /// captured at Runtime construction.
     pub shared_key_remote_enabled: bool,
     pub configured_public_url: Option<String>,
+    /// Effective Server setting, unknown without a startup configuration snapshot.
+    pub loopback_file_import_enabled: Option<bool>,
     pub oauth2_enabled: bool,
     pub oauth2_shared_key_bridge_enabled: bool,
     pub quic: Option<std::sync::Arc<std::sync::Mutex<crate::config::QuicRuntimeStatus>>>,
@@ -181,7 +183,7 @@ pub struct RuntimeInfo {
     /// Same startup-snapshot semantics as [`Self::mcp_compact_schemas`].
     pub mcp_apps_enabled: bool,
     pub(crate) mcp_tool_exposure: crate::mcp::tool_exposure::ToolExposureConfig,
-    /// Effective MCP text-JSON compatibility projection captured at Runtime
+    /// Deployment-wide MCP text-JSON compatibility override captured at Runtime
     /// construction. Ordinary tool-result framing must not re-read ambient env.
     pub mcp_text_json_compat_enabled: bool,
 }
@@ -211,6 +213,9 @@ impl RuntimeInfo {
             shared_key_enabled: crate::auth::direct_shared_key_enabled_with_quic(config, quic_cfg),
             shared_key_remote_enabled: crate::auth::shared_key_remote_enabled(),
             configured_public_url,
+            loopback_file_import_enabled: Some(
+                config.oauth2.trust_loopback_api_token_mcp_file_import,
+            ),
             oauth2_enabled: config.oauth2.enabled,
             oauth2_shared_key_bridge_enabled: config.oauth2.enabled
                 && config.oauth2.shared_key_bridge_enabled,
@@ -247,6 +252,7 @@ impl ToolRuntime {
                     && self.runtime_info.shared_key_remote_enabled,
                 "anonymous_enabled": self.runtime_info.auth_enabled
                     && crate::auth::allow_anonymous_enabled(),
+                "loopback_file_import_enabled": self.runtime_info.loopback_file_import_enabled,
                 "oauth2_enabled": self.runtime_info.oauth2_enabled,
                 "oauth2_shared_key_bridge_enabled": self.runtime_info.oauth2_shared_key_bridge_enabled,
             },
@@ -946,59 +952,6 @@ impl ToolRuntime {
         );
         ToolResult::ok(Value::Object(output))
     }
-}
-
-/// Startup already needs full status for its owning-Runner brief. Its model
-/// projection shares the sparse field selection without preserving inventories.
-pub(crate) fn compact_runtime_status(status: &Value) -> Value {
-    let mut result = json!({
-        "service": status["service"],
-        "version": status["version"],
-        "build": {"git_commit": status["build"]["git_commit"], "git_dirty": status["build"]["git_dirty"]},
-        "mcp_host": {"profile": status["effective_config"]["mcp_host"]["profile"]},
-        "runners": {
-            "count": status["runners"]["count"],
-            "online_count": status["runners"]["online_count"],
-            "stale_count": status["runners"]["stale_count"]
-        },
-        "projects": {
-            "count": status["projects"]["count"],
-            "online_count": status["projects"]["runner_registered"]["online_count"],
-            "status": status["projects"]["effective"]["status"]
-        },
-        "compatibility": {
-            "protocol": status["protocol_compatibility"],
-            "build_alignment": status["build_alignment"],
-            "source_alignment": status["version_compatibility"]["source_alignment"]["status"]
-        }
-    });
-    result["jobs"] = sparse_job_counts(&status["jobs"]);
-    result["connection"] = sparse_connection_layers(&status["connection_layers"]);
-    result
-}
-
-fn sparse_job_counts(jobs: &Value) -> Value {
-    let mut result = serde_json::Map::new();
-    for key in [
-        "active_count",
-        "running_count",
-        "queued_count",
-        "recovering_count",
-        "lost_after_reconcile_count",
-    ] {
-        if let Some(value) = jobs.get(key) {
-            result.insert(key.into(), value.clone());
-        }
-    }
-    Value::Object(result)
-}
-
-fn sparse_connection_layers(layers: &Value) -> Value {
-    let mut result = serde_json::Map::new();
-    for key in ["runner_process", "server_transport", "project_registry"] {
-        result.insert(key.into(), layers[key]["status"].clone());
-    }
-    Value::Object(result)
 }
 
 fn runtime_job_counts(runner_jobs: &[ShellJobInfo]) -> Value {
@@ -1741,8 +1694,8 @@ fn sanitized_policy_summary(policy: Option<&crate::runner_protocol::RunnerPolicy
     match policy {
         Some(p) => json!({
             "allow_raw_shell": p.allow_raw_shell,
-            "allow_cwd_anywhere": p.allow_cwd_anywhere,
-            "allowed_roots": p.allowed_roots,
+            "allow_cwd_anywhere": p.file_access.allow_cwd_anywhere,
+            "allowed_roots": p.file_access.allowed_roots,
             "max_timeout_secs": p.max_timeout_secs,
             "max_output_bytes": p.max_output_bytes,
         }),
@@ -1798,6 +1751,7 @@ impl Default for RuntimeInfo {
             shared_key_enabled: false,
             shared_key_remote_enabled: false,
             configured_public_url: None,
+            loopback_file_import_enabled: None,
             oauth2_enabled: false,
             oauth2_shared_key_bridge_enabled: false,
             quic: Some(std::sync::Arc::new(std::sync::Mutex::new(

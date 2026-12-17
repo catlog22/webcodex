@@ -32,7 +32,7 @@ ChatGPT Dot 目前是 best-effort，取决于 ChatGPT 为该 Dot 提供的插件
 
 ## ChatGPT：临时 `share`
 
-显式 `share` 支持 Linux、macOS 与 Windows，并由当前前台进程持有临时单项目环境。Windows x64 可直接使用 managed 默认 Cloudflare Quick Tunnel；固定版本 Cloudflare 没有官方 Windows ARM64 artifact，因此 ARM64 需要受信任的显式/`PATH` `cloudflared`。原生 OpenAI Tunnel 支持 Windows x64/arm64。
+显式 `share` 支持 Linux、macOS 与 Windows，并由当前前台进程持有临时单项目环境。Windows x64 可直接使用 managed 默认 Cloudflare Quick Tunnel；Windows ARM64 在系统确认支持 x64 用户程序时使用相同的已验证 x64 组件。其他 ARM64 系统需要受信任的兼容 `cloudflared`。原生 OpenAI Tunnel 支持 Windows x64/arm64。
 
 默认临时公网路径会复用显式指定/`PATH` 中的 `cloudflared`，否则由 WebCodex 自动下载并校验固定的 managed 副本，然后执行：
 
@@ -81,7 +81,7 @@ Session 或历史调用猜测，也不证明模型实际使用了程序编排。
 
 可选的正整数 Budget 只能缩短服务端已解析的 Host budget，不能放大服务端上限。
 继续保留 5 秒返回余量与极小预算下已有的 1 秒等待下限。例如服务端 budget=55，
-Direct 默认执行 handoff=10 秒、同步/观察上限=50 秒；Host Code Mode 保留
+Direct 同步/观察上限为 50 秒；CLI 默认等待到此上限，Adaptive 默认执行 handoff 仍为 10 秒。Host Code Mode 保留
 5 秒 handoff/观察切片。readiness 最多等待 45 秒，同时受 budget 减去返回余量约束，
 不会被通用 5 秒 handoff 切片误缩短。空值、重复或畸形 header 在 dispatch 前拒绝，
 不回显其原文；超大的合法整数 budget 会被截到服务端上限。
@@ -112,39 +112,114 @@ CLI 客户端直连本地或 hosted Server 时，在**每次请求**（包括 di
 记忆 Project/Session。修改连接 header 后重新连接或刷新工具。空值、未知值和重复的
 偏好 header 在 dispatch 前拒绝，不回显原文。
 
-CLI 与旧版 Adaptive MCP 都接受有界的 `_wc.ack` 和 `_wc.reply`。将消息保留到模型上下文后，
-在后续调用的 `_wc.ack` 中回传 `requires_ack` 消息 ID。回复 Operator 消息使用
-`_wc.reply: {"reply_to": "wc_msg_…", "message": "…"}`。经 `call_runtime_tool` 调用时，
-`_wc` 与 `tool`、`arguments` 同级，不放入目标工具的 `arguments` 内。
-这些字段不选择 Workflow Session，也不授予权限；原有 principal、Window、Project 可见性、
-消息投递与 scope 检查继续生效。展示消息不等于 ACK；ACK 仅表示客户端显式回传了模型上下文
-留存证据，不代表人工接受或完成工作。peer 提示描述同一 principal 在已授权共同 Project 中的
-近期活动，不保证对方实时在线。
+CLI 只负责工具执行：本地 Agent 自己管理规划、仓库指令和对话上下文。不会自动创建
+Workflow Session、获取 guidance/Skill、投递协作消息或附带其他 Job 的被动提醒。
+所有 `_wc` 附带字段均拒绝，包括空对象和 gateway 内嵌对象。规范审计证据及已有历史保留。
 
-CLI 投影提供：
+- 配置默认 Project 时直接列出八个工具：`run_shell`、`observe_jobs`、`stop_job`、
+  `read_files`、`edit_project_files`、`search_project_texts`、`read_tool_manifest`、
+  `call_runtime_tool`。未配置时额外列出 `list_projects`，用于选择目标。
+  查文件名和 Git 状态使用 `run_shell`，例如 `git ls-files`、`git status --short`。
+  `list_project_files`、`list_project_tracked_files`、`read_workspace_changes`
+  仍可通过 manifest + gateway 使用；配置默认 Project 后的 `list_projects` 也走此路径。
+- 直接 schema 只供模型选参，不是 Server 校验器。编辑器仅展示 `path`、`kind`、
+  `edits[].old_text/new_text`、`content`、`expected_read_revision`、`to_path`。
+  精确 manifest 保留 occurrence、范围、匹配次数、按行编辑和 dry-run 选项。
+  直接观察隐藏 `observation_ref`、`summary_only`，直接搜索展示常用查询字段。
+  直接调用传入规范的高级字段仍然生效，解析、版本保护、权限及能力检查完全相同。
+  CLI 不展示工作区 `session_event_limit` 等会话时代字段。验收脚本按紧凑
+  `tools/list` result 计量，配置默认 Project 的预算为 10,000 字节，未配置为 12,000 字节。
+- `run_shell` 是默认命令入口；`observe_jobs` 对原 Job 合并有界等待与结果/日志读取；
+  `stop_job` 请求取消。精确 argv、脚本、交互 stdin、LSP、构建和验证
+  仍保留规范工具，通过 manifest 按需发现，再用 gateway 调用。执行生命周期、超时、取消和不确定效果的权限规则不变。
+- Workflow Session、Goal、durable Agent 编排、Skill、Memory、通信和 App 在发现及调用
+  路径上均不可用。CLI workflow exposure 开关不能重新开放这些路径；manifest 不返回
+  工作流步骤，显式 `include_recommended_flows=true` 会被拒绝。
+- WebCodex 使用文本结果，无重复的 `structuredContent`，保留标准 `isError`。
+  源码/read revision、部分失败、未知效果、Job 身份、边界及带版本保护的恢复参数保留。
+  原生 image/resource block 与第三方 provider passthrough 保持各自协议。
+- `initialize.instructions` / `server/discover` 只说明执行边界及恢复契约。
+  客户端按需显式读取仓库指令文件，不自动注入指令内容。
 
-- 小型常用编码工具列表，直接暴露目录枚举、tracked-file glob、`find_definition` 和
-  `find_references`。构建、验证、专项编辑等已准入工具仍通过 `read_tool_manifest` 与
-  `call_runtime_tool` 调用，manifest 会反映当前路由。MCP App 工具不能经 direct 或
-  gateway 调用；仅接受 `_wc.ack` 与 `_wc.reply` 通信附带字段，其他 `_wc` 字段仍不可用。
-- WebCodex 结果使用文本：源码不转义，保留文件/行号、read revision。搜索匹配省略
-  `read_hint`；保留有界的 `peer_awareness`、`operator_messages`、`peer_messages` 和
-  `session_attention`，失败或 pending 时也保留。部分失败、未知效果、Job 身份、覆盖范围
-  限制和带版本保护的恢复/续读参数仍保留。原生 image/resource block 与第三方 provider
-  passthrough 保持各自协议。CLI 下 WebCodex 结果覆盖 text-JSON 和 OpenAI structured
-  failure 兼容投影：不返回 `structuredContent`，使用标准 `isError`。
-- 简短的 `initialize.instructions`（stateless `server/discover` 也返回）。
-  `work_on_project` 自动返回项目指令，复用同一次授权观察的快照。在原有 20 KiB context
-  envelope 内优先保留完整已观察正文；过大或观察不完整时明确保留截断标记和 `read_more`。
-  workspace 状态、Session 身份、权限、警告及阻塞原因继续返回，省略 ChatGPT 工作流文案。
-  CLI 默认不附扩展目录，需要时设置 `include_extension_catalog=true`。启动仍会创建/恢复
-  Workflow Session；结果不确定时先观察已有 Session，不要直接再创建。
+CLI 命令与文件行为：
+
+- Direct 下 `run_shell` 默认最多等待 50 秒；`sync_wait_secs` 请求更早交接，
+  Server/Host 上限只会缩短等待。交接结果包含已有输出尾部及原 Job 的后续调用。
+  CLI 进程生命周期 `timeout_secs` 默认 600 秒，仍受 Runner 上限约束；到期终止
+  进程树，与交接等待时间独立。
+- `observe_jobs(items=[{job_id}], wait_secs=50)` 无需 token 就能等待结束。
+  `wake_on` 默认 `terminal`；显式 `change` / `meaningful_change` 仍需 baseline token。
+  带 token 默认返回最新增量尾部，直接呈现终态诊断。仅显式 `page=true` 的条目
+  从 token 向前补读日志，自动续读每页 200 行。首次无 token 观察取当前尾部，
+  存储缺口或 epoch 变化会报告 reset。terminal 只表示结束，不代表成功。
+- 截断预览保留开头和结尾。同步结果发生截断时，原 Job 按现有有界保留策略留下，
+  可继续读取日志。CLI 对每个流分别从预览开头已完整显示的行之后续读；仅显示了
+  一部分的行会重读。不要为了补日志重跑有副作用的命令。
+- `next:` 行包含可执行的参数，替代单独的 `job_id` / `observation_token` 行；没有
+  续读调用时仍保留这些选择器。`next:` 省略等于 CLI 默认值的参数，例如
+  `wake_on="terminal"`。逐流 reset 标记替代重复的整体 reset 提示。
+- 工作区文本仅在检查失败时展示 `diff_status` / `diff_stat_status`，未请求 diff
+  不算失败。`??` 行替代重复的 `untracked_file` 警告，其他警告保留。
+  创建文件因 symlink 被拒绝时，说明解析结果可能在 Project/允许根目录之外，或
+  落入受保护路径（例如 `deps -> node_modules`），不回显解析后的项目外路径。
+  这些展示变化仅影响 CLI，Adaptive 结果及规范执行契约不变。
+- 文件读取、搜索、目录/文件名查找、LSP 和事务编辑接受本次解析的 Project 根目录内
+  的绝对路径。Runner 原有路径及 symlink 保护保留，目录外路径拒绝。
+- `edit_project_files` 使用统一的扁平 change schema。文件 `kind` 默认 `edit`，
+  编辑 `kind` 默认 `replace_exact`。`write` 通过 `content` 和 `expected_read_revision`
+  覆盖已有文件，并要求 Runner 声明新增能力 `apply_file_write`。全文件唯一、无位置
+  选择器的 `replace_exact` / `delete_exact` 可省略 revision；Runner 在同一事务提交前
+  用原始快照检查所有旧文本匹配。这只校验被编辑的文本，不证明文件其他部分未变化。
+  提供了 revision 就始终校验；整文件覆盖/删除/重命名、插入、位置/范围/occurrence
+  选择器以及批量替换仍要求 revision。
+- CLI 拒绝 `session_id`，并拒绝 `run_shell` 的记录专用参数 `purpose`、
+  `assertion_name`、`result_expectation`。调用 CLI `stop_job` 本身表达取消意图，
+  不再要求额外 `confirm=true`。客户端审批和规范 Job/Project 所有权检查保留。
+- 直接执行、读取、编辑、搜索和工作区状态使用明确列出的内容字段，后端新增遥测字段
+  不再自动进入文本。失败、不确定效果、日志缺失和精确后续调用参数保留。未过滤的
+  manifest 默认列编码工具；精确或带过滤条件查询仍可发现其他已准入执行工具。
+- `read_files`/`search_project_texts` 默认使用 45,000 字节的规范结果预算，保留带 revision 的分页。
+  CLI 描述声明 Claude `anthropic/alwaysLoad`、`anthropic/maxResultSizeChars=70000`；
+  这些是客户端呈现提示，不扩大 Server 输出预算。初始化只提示读取远端 AGENTS.md /
+  CLAUDE.md，不注入文件内容或管理任务规划。实际客户端行为通过验收脚本确认。
+
+图片已有 gateway 路径：先发现 `read_project_artifact_chunk`，再传项目内普通图片的
+相对路径和 `as_image=true`；无需预先登记为 artifact。现有路径保护、PNG/JPEG/WebP
+校验及 4 MiB 图片上限继续生效，图片读取不能与分块 offset/length 混用。CLI 在文本
+之外保留 MCP `image` content block，不转成文本，也不丢弃；只读文本的消费端需要
+自行处理该 block 才能显示图片。隔离 Server/Runner 探针验证了普通 PNG 及保留的
+image block，未测试模型的视觉理解。当前可用 manifest + gateway；未来可选方案是
+增加显式 CLI 图片入口以减少发现调用，本轮未实现。
+
+关闭重复原生工具的可选对照：本机 Claude Code 2.1.319 支持 `--tools ""`，保留 MCP
+工具且不再提供原生可执行工具（provider 请求仍含 `DeferredToolPlaceholder`）。
+本机 Codex 0.166.0 支持 `--disable shell_tool`，移除 `exec_command` / `write_stdin`，
+但保留 `apply_patch`、`view_image` 及其他原生工具。这是客户端控制，不改变 WebCodex
+权限。验收脚本通过本地回环协议 fixture 记录实际残留清单，不调用真实模型。
+三组对照与 token 统计限制见[本地 Agent 验收说明](TESTING.md)。
+
+生成连接配置，不读取 token、不修改配置文件：
+
+```bash
+webcodex mcp-config --client claude --url http://127.0.0.1:8080/mcp --project agent:dev:repo
+webcodex mcp-config --client codex --url http://127.0.0.1:8080/mcp --project agent:dev:repo
+```
+
+另行设置 `WEBCODEX_TOKEN`，或用 `--token-env` 指定变量名。输出为带 `alwaysLoad`
+的 Claude MCP JSON，或含 65 秒工具超时和编辑、shell、取消、gateway 审批配置的
+Codex TOML 片段。Codex 默认 `prompt`，显式 `--approve-execution` 才改为 `approve`。
+Claude 审批继续由客户端设置管理。命令不安装配置，也不授予 Server 权限。
+参考官方 [Claude MCP 加载/结果大小契约](https://code.claude.com/docs/en/mcp)及
+[Codex 配置参考](https://developers.openai.com/codex/config-reference/)。
+
+**从 v0.5.0 迁移：** 此次有意替换原 CLI workflow bootstrap 和 `_wc.ack/reply` 行为。
+重新连接/刷新 `tools/list` 并停止发送 CLI sidecar。需要 WebCodex 管理工作流或协作的
+客户端可显式选择 `adaptive`，工作流行为继续保留。共享的规范编辑和日志契约适用于两种 surface。不迁移或删除已有 Session、消息、凭据或 Job。
 
 可选 `X-WebCodex-MCP-Project` 接受 Server 签发的 `project_ref`（例如 `~p17`）或完整
 `agent:<runner>:<project>` ID。reference 保留 principal/root 绑定，过期时拒绝；完整 ID
 与显式工具参数使用相同解析语义，不接受简称。它为要求 Project 的工具（含 gateway）补充
-省略的 `project`，也适用于新建 work_on_project。显式 project 优先；精确 Session 恢复和
-`client_id`/`path` 注册保持自己的来源规则。不会填充 `list_jobs.project` 之类可选过滤器。
+省略的 `project`。显式 project 优先；注册仍要求自己的显式来源参数。不会填充 `list_jobs.project` 之类可选过滤器。
 此 header 只允许 CLI surface，最多 512 字节，不持久化为连接权限。默认目标需由用户明确
 选择，不代表授权。
 
@@ -155,6 +230,7 @@ Claude Code `.mcp.json` 示例（环境变量 URL 应使用实际报告的 endpo
   "mcpServers": {
     "webcodex-cli": {
       "type": "http",
+      "alwaysLoad": true,
       "url": "${WEBCODEX_MCP_URL}",
       "headers": {
         "Authorization": "Bearer ${WEBCODEX_MCP_TOKEN}",
@@ -194,7 +270,35 @@ http_headers = { "X-WebCodex-MCP-Surface" = "cli", "X-WebCodex-MCP-Profile" = "d
 本地 shell/文件系统属于客户端机器，不一定是该 Project 所在的机器。
 ```
 
+## Gemini 网页端
+
+常规自托管 Server 有公网 HTTPS 地址后，管理员可以启用 [OAuth 动态客户端注册](DEPLOYMENT.zh-CN.md#动态客户端注册)。在 Gemini 打开 **设置 → Gemini Apps Developer Mode → Create new**，输入公网 `https://your-domain.example/mcp`，将高级设置中的客户端 ID 和密钥留空。跳转到 WebCodex 登录页后，在该页输入指定用户的 PAT，核对回调地址和申请的权限，再确认授权。Gemini 会在 **Available actions** 中显示发现的工具。[Google 自定义应用接入说明](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
+
+### Desktop Cloudflare 配置
+
+在 Desktop 使用 **连接 → 连接 Gemini** 可自动准备 Quick 连接，也可选择固定地址。普通用户请按[桌面连接步骤](desktop-guide.zh-CN.md#连接-gemini-网页版)完成 Gemini 首次授权。以下 CLI 步骤供隔离环境诊断。
+
+在独立测试环境中准备 Desktop 持久化 Environment，启用私有 Server 认证，连接属于托管用户的 Runner，并创建 Cloudflare Quick 或 Named Profile。新建时可在本地 `webcodex environment configure-tunnel` 命令中加上 `--oauth-dcr true`。若已通过 Desktop 保存 Profile，请使用其实际 ID 和当前修订号。将 `TEST_ENVIRONMENT` 设为测试 Environment 目录，以下命令中的 `trial` 替换为实际 Profile ID，`N` 替换为 `configured_revision` 或首次保存返回的修订号。
+
+```sh
+webcodex environment cloudflare-status trial --environment-dir "$TEST_ENVIRONMENT" --json
+webcodex environment configure-tunnel trial --environment-dir "$TEST_ENVIRONMENT" \
+  --expected-revision N --oauth-dcr true --json
+```
+
+按配置结果启动或重启对应组件。未启用自动启动的嵌入式 Profile，使用**新的**修订号执行 `webcodex environment cloudflare-start trial --environment-dir "$TEST_ENVIRONMENT" --expected-revision N --json`。Named 还需在 Cloudflare 将远端主机名转发到专用的本地入口。等 `cloudflare-status` 显示正在运行及 HTTPS `public_origin`，访问该来源的 `/.well-known/oauth-authorization-server`，确认 `registration_endpoint` 指向其自身的 `/oauth/register`。入口提供 Owner 和 Issuer。普通 Server 的 `WEBCODEX_OAUTH2_DCR_OWNER_USER_ID` 仅对其自身监听器生效。[Cloudflare Profile 和转发配置](CLOUDFLARE_CONNECTIONS.md#configure-and-connect)
+
+在 Gemini Developer Mode 输入当前公网来源加 `/mcp`。如提示选择认证方式，选 **Dynamic Client Registration**。在 WebCodex 来源下的登录页输入 Profile 所有者的用户 PAT，核对回调地址、申请的权限，确认授权。在 **Available actions** 核对工具，发起一次 Runtime 状态查询，在 Gemini **Event Log** 查看成功调用。注册只签发客户端凭据。调用 MCP 需要经过授权和 S256 PKCE 换取 Access Token。也可在 Desktop 的连接编辑器中设置开关。原生 `save_tunnel_profile` 请求接受可选的 `oauth_dynamic_registration_enabled` 和已有的 `expected_revision`。编辑时省略开关会沿用已有值，Profile 快照缺少该字段表示关闭。[Google Developer Mode 说明](https://developers.google.com/connected-apps/mcp/dev-mode/usage)
+
+Quick 每次重建都要重新注册并授权，主机名变化时还需更新 MCP URL。Named 在 Owner 和 Origin 相同时可跨正常重启保留注册和有效授权。更换其中任意一项，或删除后重建 Profile，旧授权都会失效。需要立即关闭访问时可停止 Profile。要退役该入口所有动态客户端，保存 `--oauth-dcr false` 并应用配置。撤销单个客户端可使用经过认证的私有 `/api/oauth/clients/revoke` 接口。各监听器只接受自身绑定的授权。可委托的工具权限同时受本地用户权限配置和 Owner 授权范围限制。
+
+注册请求上限为 16 KiB，每个入口在**当前授权 epoch** 内最多有 16 个动态客户端，全库跨 epoch 最多保留 128 个。Quick 重连会轮换 epoch，释放新连接的入口配额，但旧注册和 Token 不会重新生效；历史注册仍占用全库配额。满额时可回收已撤销或已满 24 小时、且相关授权记录已清理的注册，否则返回 HTTP 429 和 `temporarily_unavailable`。匿名调用方共享入口配额，单个调用方可能占满该入口的名额。转发 IP 请求头不影响配额。
+
+手动 Cloudflare OAuth 与临时 OAuth Project Share 仍可在 Gemini **Additional settings** 中填写已配置的客户端凭据。OpenAI Secure MCP Tunnel 客户端沿用专用连接上的受保护本地凭据注入。Cloudflare Tunnel Token 供 cloudflared 使用。在 WebCodex 登录页仅输入 Owner 的用户 PAT。WebCodex 会轮换刷新令牌，Google 的可选 Persistent Linking 模式要求复用同一刷新令牌。[Google OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth)
+
 ## Claude 与其他 MCP client
+
+通过 Desktop 的 Cloudflare 入口连接时，请在授权页核对权限。读取和导出项目文件需要 `project:read`，导出还要求宿主能读取 MCP 资源链接。上传需要 `project:write`。Desktop 默认包含这两项权限，仍须检查项目访问权和 Runner 能力。如果只有附件导入失败，请检查宿主是否提供文件参数，以及[客户端是否受信任](AUTH_MODEL.zh-CN.md#oauth2)。动态注册的客户端即使有写权限，也需要单独配置信任才能导入宿主附件。
 
 使用同一份输出的 `/mcp` URL 与认证值。Claude 中添加 custom connector 并粘贴 MCP URL；
 其他 MCP client 同样使用 CLI 报告的 endpoint 与认证方式。仅本地 client 可用
@@ -211,14 +315,45 @@ share 的 Project Credential，并不是 PAT/OAuth/shared-key 的通用 query au
 Connection: Tunnel + No authentication；临时 WebCodex Bearer 留在本机，由
 原生 Rust Tunnel client 在内存中注入。
 
-对于通过 OpenAI Secure Tunnel 访问的长期 **loopback-only** Server，可以设置
-`WEBCODEX_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT=true`，从而信任由明确允许的本地 tunnel
-credential 认证的 ChatGPT host-file rewrite。WebCodex Desktop 自 v0.4.2 起会为它自己管理的
-本机 loopback Server 默认写入该值；已有显式配置不会被覆盖。该例外仅在 `WEBCODEX_ADDR`
-解析为 loopback，且当前 credential 是普通 user API token，或 Desktop regular Tunnel 使用的
-已配置 Server bootstrap credential 时生效。regular Tunnel 从本机 `WEBCODEX_TOKEN` 配置派生
-该 credential，并只把它注入原生 Tunnel 的固定本地 Authorization；用户不应复制或暴露该
-credential。独立/network-accessible Server 仍默认关闭，不应使用它替代 OAuth。
+### 诊断 Secure Tunnel 附件导入
+
+常规 OpenAI Tunnel 将已保存的本地凭据注入发往固定 MCP 目标的请求。新建受管
+profile 使用 Server 的 bootstrap 凭据，独立运行的 Tunnel 服务读取自身生效的
+`WEBCODEX_TOKEN`。轮换控制面凭据时保留原有本地绑定。
+ChatGPT 显示的“无认证”描述 Host 一侧的连接方式。Server 单独判断每次请求的身份。
+
+旧版 Desktop 和持久化 Environment 都为自己管理的本机 loopback Server 默认启用
+`WEBCODEX_MCP_TRUST_LOOPBACK_API_TOKEN_FILE_IMPORT`。恢复 setup 或升级安装包时会
+为缺少该设置的旧 Environment 补齐默认值。显式设置优先，包括 `false`。运行中的
+Server 在启动时读取配置。该例外要求 loopback 监听，且请求使用普通 user API token
+或已配置的 bootstrap 凭据。独立部署的 Server 默认关闭此例外。
+
+1. 调用完整的 `get_runtime_status`，设置 `compact=false` 和 `summary_only=false`。
+   `effective_config.auth.loopback_file_import_enabled` 是该 Server 进程启动时采集的
+   开关值。字段缺失或为 `null` 表示未知。
+2. 使用具有审计读取权限的身份（有 scope 的凭据需要 `account:manage`）查询
+   `POST /api/audit/sessions` 和 `POST /api/audit/session`。限制 `events_limit`，
+   按时间和 Project 找到 `import_host_files` 事件。`summary.host_file_import`
+   记录 Server 判定的认证类型、凭据类别、来源信任结果及原因，以及收到的参数形态。
+   例如 `loopback_file_import_disabled` 表示凭据类别符合要求、开关关闭。旧记录或
+   缺失的记录无法说明该次请求的具体情况。无需启用请求体追踪。
+3. 原生 ChatGPT MCP 在具名工具上声明 `openai/fileParams`，预期由 Host 在发出请求
+   前将选中的字符串转换为文件对象。外部 Host Code Mode callable 即使显示字符串数组，
+   也可能没有完成转换。`received_refs=strings` 表示 Server 收到字符串，
+   `file_objects` 表示每项都有声明的字符串 ID 和下载 URL，`malformed` 表示传入
+   形态不符合声明，`unknown` 表示未观察到该字段。来源信任独立判断。Server 在参数
+   反序列化之后、DNS 查询和下载之前返回 provenance 拒绝。真实 Host 调用方式和对象
+   由谁填充仍是未知。成功的导入结果才给出已提交的目标和摘要。
+
+如果仅监听 loopback 的 Desktop Server 通过本地 HTTP 代理访问外网，并且 OpenAI
+附件域名被代理 DNS 解析成 Fake-IP，可信 tunnel 已通过 Fake-IP 准入检查后，
+直接建立 TLS 连接仍可能失败。运维者可以在 Server 环境中显式设置
+`WEBCODEX_OPENAI_FILE_IMPORT_PROXY=http://127.0.0.1:PORT`，然后重启 Server；
+也支持 `http://[::1]:PORT`。该配置默认关闭，只作用于可信本机 MCP 来源的
+OpenAI 附件域名，不会代理普通 trusted MCP URL 或远程认证导入。
+TLS 证书验证和禁止重定向仍然生效。不过，HTTP CONNECT 代理会自行选择上游地址，
+不会使用 WebCodex 直连模式固定的 DNS 地址，因此只能配置自己控制且信任的本机代理。
+配置不接受远程代理地址、带凭据的 URL 或主机名形式的代理端点。
 
 如果在 Windows 上使用普通独立 Server + Runner 并通过 OpenAI Tunnel 接入，或排查“本地 MCP 正常但 ChatGPT Connector 创建失败”的情况，见 [Windows + OpenAI Secure MCP Tunnel 深入实操](WINDOWS_OPENAI_TUNNEL.zh-CN.md)。它是深入配置/排障文档，不是普通用户第一次必须阅读的教程。
 
@@ -302,8 +437,8 @@ OAuth 仍是独立的高级身份路径。
 
 ### 按客户端配置可选工作流工具
 
-Adaptive Runtime（包括 ChatGPT）和 CLI 默认都精简工作流工具：面向模型的 Goal、
-Agent 续跑和 Job 续跑入口需要显式启用。在 Server 的既有环境配置中设置
+Adaptive Runtime（包括 ChatGPT）的 Goal、Agent 续跑和 Job 续跑入口需要显式启用。
+CLI 只负责执行，不开放这些工作流入口；既有 CLI 配置字段仍可读取，但不能重新开放工作流。在 Server 的既有环境配置中设置
 `WEBCODEX_MCP_TOOL_EXPOSURE`，值为闭合 JSON：
 
 ```json
@@ -333,8 +468,7 @@ CLI surface。客户端未提供的 surface 继承部署默认；提供的 surfa
 | `job_continuation` | `wait_for_job_terminal` 及 Job 续跑卡片/bridge。同一 Job 的普通 readiness 和 observation 仍可用。 |
 
 三个开关独立。Goal 驱动的自动续跑需要同时启用 `goals` 和 `agent_continuation`。
-启用后，需要独立审核的操作在两种 surface 都得到 canonical standalone descriptor；
-CLI 仍使用文本结果，没有 Apps，仅接受 `_wc.ack` / `_wc.reply` 通信附带字段。关闭分组会移除模型 descriptor 及对应
+启用后，需要独立审核的操作在 Adaptive 得到 canonical standalone descriptor；CLI 仍只负责执行。关闭分组会移除模型 descriptor 及对应
 可选 App resource/bridge helper；exact manifest 报告 unavailable route，生成的
 follow-up 不再指向不可用目标，direct/gateway 调用也不能启用该分组。工作台独立
 保留既有 App-only Goal 读取/创建/更新控件：这些 descriptor 仍为
@@ -358,7 +492,9 @@ schema 详略，`WEBCODEX_MCP_APPS_ENABLED` 独立控制 App 准入，两者都�
 
 普通 client 保持标准 MCP `isError` 语义。对于 `_meta["io.modelcontextprotocol/clientInfo"].name` 精确等于 `openai-mcp`（不限版本）的请求，MCP adapter 会对 WebCodex-owned canonical `ToolResult` failure 应用 **OpenAI structured-failure compatibility projection**：presentation 使用 `isError=false`，但 `structuredContent.success=false` 仍是业务结果的 authoritative truth，完整 output/error 也继续保留。当前 OpenAI Host 会把 `isError=true` 提升成异常而不暴露 `structuredContent`；该兼容层用于保留 machine-actionable failure/recovery data，Host 行为修复后即可移除。JSON-RPC/protocol error 仍然是真错误，第三方 MCP/Plugin passthrough result 也继续保留 provider 自己的语义。
 
-部分 MCP host 不会把 `structuredContent` 暴露给模型；Claude Custom Connector 已观察到这种情况，即使 WebCodex 已成功执行工具并返回完整结构化结果。为这类 host 提供服务的 operator 可以显式设置 `WEBCODEX_MCP_TEXT_JSON_COMPAT=true`。开启后，普通 runtime tool result 仍以 `structuredContent` 为 canonical，同时把同一 JSON 值序列化到 `content[0].text`。该选项默认关闭，因为重复表示会增加 response/model-context 大小；protocol-native image/resource framing 与现有 App-only compatibility path 不受影响。
+Gemini 可能只向模型展示工具结果中的文本。在默认 Adaptive surface 上，当次 `tools/call` 请求的 HTTP 头为 `User-Agent: Google` 时，普通 WebCodex 工具会将完整的 `structuredContent` JSON 同时写入 `content[0].text`。即使请求没有 `_meta`，适配器也能按当次请求选择格式。该请求头仅用于文本呈现。ChatGPT、其他客户端及未发送 User-Agent 的请求默认收到简短文本。
+
+将 `WEBCODEX_MCP_TEXT_JSON_COMPAT` 留空（未设置）或设为 `false` 即可启用自动选择。设为 `true` 会强制为所有客户端的普通工具结果附加 JSON 文本副本，适用于隐藏结构化结果的 Claude Custom Connector 等场景。原生图片、资源链接、App 专用内容和第三方透传使用各自的封装。
 
 Result 中的 recovery 字段只描述下一次**显式**调用的安全建议，不授予 authority，也不会触发 hidden retry。尤其是 uncertain outcome，必须先 reconcile，再决定是否重复 effect。
 
@@ -542,7 +678,7 @@ CLI 文本将文档符号显示为标识符位置和嵌套子项，将 Job/Proje
 确实被截断的读取仍提供带快照版本约束的后续调用。同步 process/script/shell 输出
 每个流最多显示 200 行，保留截断标记，并说明如何将后续执行的完整输出写入项目文件。
 
-Stateless MCP 2026 的执行工具可通过 `_wc.compact_execution=true` 显式启用紧凑执行结果。
+Adaptive Stateless MCP 2026 的执行工具可通过 `_wc.compact_execution=true` 显式启用紧凑执行结果。
 它将稳定的 `output.execution` 控制事实与 `output.details` 分开（`observe_jobs`
 按条目处理），同时保留日志、恢复和协作义务。只有 `outcome=passed` 才能证明执行成功；
 工具接受请求或成功返回观察结果本身不能证明成功。该选项不会等待或重试命令。
@@ -664,7 +800,7 @@ Console 运维页面显式使用同一授权与筛选查询的完整内部清单
 
 同一个 ToolRuntime 通过一套 Adaptive Runtime contract 服务单项目、project-scoped 的本地 `share` / `run` 和多项目 hosted Server。project-scoped credential 改变可见性与 authority，不改变 model-facing runtime shape。特定 protocol capability 与 MCP App 可以 admission 额外的 hidden presentation/resource operation，但不会形成第二套 runtime surface。
 
-Stateless MCP 2026 只通过一个可选且封闭的 `_wc` envelope 接收通用、不可信的调用元数据。
+Adaptive Stateless MCP 2026 只通过一个可选且封闭的 `_wc` envelope 接收通用、不可信的调用元数据。
 根据工具，它可允许 `record`、`ack`、`ack_ref`、`resolve`、`reply`、`context`、`control`
 和 `compact_execution`。这些仅属于 adapter 元数据，不会成为 canonical ToolCall
 业务参数或授予权限。旧的根级 wrapper（如 `recording_session_id`、
@@ -741,8 +877,8 @@ operator/gateway primitive 保留。旧的 `export_project_artifact` compatibili
 
 ## Goal 与 Agent 续接时序诊断
 
-当前资源为 `ui://webcodex/goal-plan/v10`（App 10.0.0）与
-`ui://webcodex/agent-continuation/v24`（App 24.0.0），旧资源别名被拒绝。
+当前资源为 `ui://webcodex/goal-plan/v11`（App 11.0.0）与
+`ui://webcodex/agent-continuation/v25`（App 25.0.0），旧资源别名被拒绝。
 Goal Plan 和 Agent Continuation 卡片提供 **Enable timing diagnostics**，默认关闭。
 每个 View 本地最多保留 64 条时序记录：计划与实际轮询延迟、单调时钟测量的 RPC
 开始/完成/错误耗时、可见性与卸载。Agent 环形缓冲区还围绕现有 `ui/message`

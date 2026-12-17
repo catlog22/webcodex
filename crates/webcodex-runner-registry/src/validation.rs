@@ -680,6 +680,13 @@ pub(super) fn validate_project_summary(project: &RunnerProjectSummary) -> Result
         return Err("project_summary_invalid_path");
     }
     if project
+        .deferred_root_path
+        .as_deref()
+        .is_some_and(|path| path.is_empty() || path.len() > 4096 || path.contains('\0'))
+    {
+        return Err("project_summary_invalid_deferred_root_path");
+    }
+    if project
         .name
         .as_deref()
         .is_some_and(|value| value.is_empty() || value.len() > 120 || value.contains('\0'))
@@ -726,6 +733,13 @@ pub(super) fn validate_project_summary(project: &RunnerProjectSummary) -> Result
         .is_some_and(|fingerprint| !valid_project_root_fingerprint(fingerprint))
     {
         return Err("project_summary_invalid_root_fingerprint");
+    }
+    if project
+        .registration_incarnation
+        .as_deref()
+        .is_some_and(|value| uuid::Uuid::parse_str(value).is_err())
+    {
+        return Err("project_summary_invalid_registration_incarnation");
     }
     if let Some(RunnerProjectLineage::ManagedWorktreeSource {
         source_project_id,

@@ -44,6 +44,7 @@ LaunchAgent 与 Windows 用户计划任务需要该用户保持登录。旧服�
 | `status --json` / `doctor --json` | 查看已保存配置、Server 连通性、Runner/项目就绪状态和结构化诊断。 |
 | `start COMPONENT` / `stop COMPONENT` / `restart COMPONENT` | 显式控制环境所拥有的 `server`、`runner` 或 standalone `tunnel`；命名 standalone Tunnel 使用 `--profile NAME`。 |
 | `configure-tunnel [PROFILE] --host embedded\|standalone [--credentials-file PATH]` | 创建时直接选择由 Server 托管或独立服务托管。凭据只允许隐藏输入或受保护文件。 |
+| `configure-tunnel PROFILE --expected-revision N --protocol auto\|http2\|quic` | 选择 Cloudflare Named 下次启动时使用的传输协议。省略时保留已保存的选择，新配置默认使用 auto。 |
 | `tunnel-status [PROFILE]` | 查看精确 profile 身份、owner、就绪状态，以及是否需要显式重启 Server。 |
 | `tunnel-host PROFILE --host embedded\|standalone` | 仅在旧 owner 已干净停止、standalone 服务已卸载后，显式转移已有 profile 的 owner。 |
 | `repair-user-credential [--token-file PATH]` | 核实并替换已保存用户凭据，不配对 Runner 或改变服务状态。 |
@@ -110,6 +111,13 @@ structured unregister，再删除本地 registration；Runner 已停止时，只
 `..` traversal 仍拒绝。模型注册入口仍受既有 Runner policy 约束，UNC 仍先检查网络授权。
 已运行 Runner 若需要 reload，按命令输出处理。
 
+在 Windows 上，后台项目列表从配置读取 `\\wsl.localhost` 和 `\\wsl$` 下的注册记录。
+为避免唤醒发行版，列表会省略这些项目的 Git 状态和真实根目录指纹。显式注册项目或运行项目任务时，
+Runner 可以启动目标发行版并检查实际路径。取消注册会保留文件访问授权，可在 Desktop 中单独撤销。
+Server 重启后，WSL 即使处于停止状态，原 Project Ref 仍可列出调用者已绑定的 Session 历史。
+如果先升级 Runner，它会继续向旧 Server 提供实际根目录指纹，已有 Session 可以原样续接。
+双方都支持延迟探测后，后台列表就会跳过根目录检查。
+
 root login 会给出可直接运行的 foreground 命令，并提示项目命令拥有 root 权限；
 Linux system service 安装命令明确包含 `--allow-root-runner`，无需重新 login。
 
@@ -147,6 +155,21 @@ detached-process 行为。
 | `webcodex server status` | 检查 authoritative socket/service 状态、HTTP 可达性与构建版本 |
 | `webcodex server logs` | 读取 Server service journal |
 | `webcodex server uninstall` | stop/disable/remove 受管 socket/service pair |
+
+#### 离线清理状态审计摘要
+
+如果历史运行状态快照占用大量空间，请先停止本机 Server（包括套接字激活或自动重启），关闭数据库查看器。以数据库所有者身份运行对应版本的 Server 程序。确认现有数据库的绝对路径，所在目录应为私有且可写。Desktop 的**设置 → 配置与数据**中可以查看配置的数据库路径。
+
+```sh
+webcodex-server clean-status-audit "/absolute/path/webcodex.db"
+webcodex-server clean-status-audit "/absolute/path/webcodex.db" --apply
+```
+
+第一条命令预览匹配事件数和可减少的摘要字节数。确认后再执行第二条命令。每次运行都会重新扫描当前文件。只处理能识别出 WebCodex 旧版输出的成功 HTTP 状态查询，跳过无效 JSON、重复的 output 字段及超过 1 MiB 的摘要。只移除摘要顶层的 `output`，保留事件、关联、其他摘要字段、MCP 记录和失败记录。
+
+请为同目录完整备份和 SQLite 临时文件预留空间。修改记录前，工具会创建并校验 `webcodex-before-audit-*.db` 私有备份，其中含凭据，请按原库同等保护。不要使用未完成的 `.partial` 文件。每批最多提交 128 条事件。若中断，请保留首次校验通过的备份，重新预览后再继续。后续备份可能已包含先前批次的变更。
+
+SQLite 会复用释放的页。若要缩小文件，可在本次或后续的 `--apply` 命令末尾加上 `--vacuum`。存在空闲页时会重建数据库，可能需要大量额外空间。重建失败时，已提交的清理仍然生效。再次预览确认匹配数为零，再启动 Server 并核对审计历史。备份在移至其他私有存储或按需处置前仍占用空间。恢复备份会回退整个数据库，包括之后的更改。恢复前请保持 Server 停止，并另行保留当前数据库及其 WAL 相关文件。
 
 ## Controller（CLI 管理工具）
 

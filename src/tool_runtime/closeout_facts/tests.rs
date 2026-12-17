@@ -21,6 +21,43 @@ fn clean_facts() -> CloseoutFacts {
 }
 
 #[test]
+fn quality_policy_blocks_unsatisfied_requirements_without_changing_default_closeout() {
+    use webcodex_core::project_validation::{ProjectValidationAction, ProjectValidationAdapter};
+    use webcodex_validation::RequiredValidationStatus as Status;
+    let mut facts = clean_facts();
+    assert!(!evaluate_closeout(&facts, &[]).blocking());
+    for status in [
+        Status::Missing,
+        Status::Unavailable,
+        Status::Stale,
+        Status::UnknownFence,
+        Status::Failed,
+        Status::InsufficientTestCount,
+    ] {
+        facts.required_validation = vec![RequiredValidationFact {
+            adapter: ProjectValidationAdapter::Rust,
+            action: ProjectValidationAction::Test,
+            min_tests: Some(2),
+            status,
+        }];
+        let decision = evaluate_closeout(&facts, &[]);
+        assert!(decision.blocking(), "{status:?}");
+        assert!(decision
+            .actions
+            .iter()
+            .any(|action| action.contains("project_validate")));
+    }
+    facts.required_validation[0].status = Status::Satisfied;
+    let decision = evaluate_closeout(&facts, &[]);
+    assert!(!decision.blocking());
+    assert!(decision
+        .task_warning_reasons
+        .contains(&"required_validation_source_unproven"));
+    facts.quality_policy_error = Some("required_validation_project_identity_unavailable");
+    assert!(evaluate_closeout(&facts, &[]).blocking());
+}
+
+#[test]
 fn unchecked_failed_and_successful_zero_observations_are_distinct() {
     let mut facts = clean_facts();
     assert_eq!(evaluate_closeout(&facts, &[]).task_status, TaskStatus::Pass);
@@ -45,6 +82,7 @@ fn omitted_hygiene_is_not_a_failed_or_unrequested_assessment() {
         .advisories
         .contains(&"hygiene_not_checked"));
     facts.hygiene = Some(Observation::Failed);
+    assert!(!facts.hygiene_clean());
     let failed = evaluate_closeout(&facts, &[]);
     assert!(failed.advisories.contains(&"hygiene_observation_failed"));
     assert_eq!(failed.task_status, TaskStatus::Warn);
@@ -192,4 +230,18 @@ fn guidance_deduplicates_against_captured_initial_actions() {
     let initial = vec!["stop or await blocking active jobs".to_string()];
     let result = evaluate_closeout(&facts, &initial);
     assert_eq!(result.actions, initial);
+}
+
+#[test]
+fn incomplete_hygiene_without_findings_is_not_a_clean_closeout() {
+    let mut facts = clean_facts();
+    facts.hygiene = Some(Observation::Observed(HygieneFacts {
+        clean: None,
+        secret_like_paths: 0,
+        truncated: true,
+    }));
+    assert!(!facts.hygiene_clean());
+    assert!(evaluate_closeout(&facts, &[])
+        .advisories
+        .contains(&"workspace_hygiene_truncated"));
 }

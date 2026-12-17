@@ -179,30 +179,54 @@ impl ToolRuntime {
             .filter(|n| *n > 0)
             .unwrap_or(DEFAULT_HANDOFF_LIMIT)
             .min(MAX_HANDOFF_LIMIT);
-        let include_workspace = include_workspace.unwrap_or(true);
-        let include_checkpoints = include_checkpoints.unwrap_or(true);
-        #[cfg(not(feature = "workspace-checkpoints"))]
-        let _ = include_checkpoints;
+        let authorized_target = self
+            .authorize_session_target(
+                &session_id,
+                "read_session_handoff",
+                project.as_deref(),
+                auth,
+            )
+            .await?;
+        // The ledger remains readable with a cold Project Ref. Only an explicit
+        // workspace/checkpoint request may open that root for live evidence.
+        let deferred_target = authorized_target.as_ref().filter(|p| p.root_probe_deferred);
+        let include_workspace = include_workspace.unwrap_or(deferred_target.is_none());
+        let include_checkpoints = include_checkpoints.unwrap_or(deferred_target.is_none());
         let include_validation = include_validation.unwrap_or(true);
-
-        let authorized_target = match self
-            .authorize_session_target(&session_id, "read_session_handoff", auth)
-            .await
-        {
-            Ok(resolved) => resolved,
-            Err(result) => return Err(result),
+        let observed = if let Some(target) = deferred_target.filter(|_| {
+            include_workspace || (cfg!(feature = "workspace-checkpoints") && include_checkpoints)
+        }) {
+            let observed = self
+                .resolve_project_input_for_auth(&target.input, auth)
+                .await
+                .map_err(super::ProjectResolverError::into_tool_result)?;
+            self.authorize_session_access(
+                &session_id,
+                "read_session_handoff",
+                auth,
+                super::session_tools::SessionAccess::Live {
+                    requested_project: project.as_deref(),
+                    resolved: Some(&observed),
+                },
+            )
+            .await?;
+            Some(observed)
+        } else {
+            None
         };
         let session_project = self
             .sessions
             .session_project(&session_id)
             .expect("authorized Workflow Session must still exist");
-        let requested_project = if let Some(request_project) = project
+        let requested_project = if authorized_target.is_some() {
+            authorized_target
+        } else if let Some(request_project) = project
             .as_deref()
             .map(str::trim)
             .filter(|project| !project.is_empty())
         {
             let requested = match self
-                .resolve_project_input_for_auth(request_project, auth)
+                .resolve_project_metadata_for_auth(request_project, auth)
                 .await
             {
                 Ok(resolved) => resolved,
@@ -229,10 +253,13 @@ impl ToolRuntime {
         // never selects its Project or changes its evidence. Local/dev authority
         // deliberately returns no resolved target, so independently resolve the
         // already-authorized stored Project instead of treating it as unscoped.
+        let policy_root = observed
+            .as_ref()
+            .or(requested_project.as_ref())
+            .filter(|target| target.runner_connected)
+            .and_then(|target| target.root_fingerprint.clone());
         let project = if let Some(requested) = requested_project {
             Some(requested.resolved_id)
-        } else if let Some(target) = authorized_target {
-            Some(target.resolved_id)
         } else {
             // The Session project was canonicalized and authority-fenced when the
             // Session was created. Concrete workspace/Job reads keep their own
@@ -241,6 +268,23 @@ impl ToolRuntime {
             // target here.
             session_project
         };
+        let configured_quality = project
+            .as_deref()
+            .is_some_and(|id| self.project_quality_policies.get(id).is_some());
+        let policy_root = if configured_quality && policy_root.is_none() {
+            if let Some(id) = project.as_deref() {
+                self.resolve_project_metadata_for_auth(id, auth)
+                    .await
+                    .ok()
+                    .filter(|target| target.runner_connected && target.resolved_id == id)
+                    .and_then(|target| target.root_fingerprint)
+            } else {
+                None
+            }
+        } else {
+            policy_root
+        };
+        let include_validation = include_validation || configured_quality;
         let observed_revision = self.sessions.handoff_revision(&session_id);
 
         // --- session basic info + display-bounded events ---
@@ -355,21 +399,12 @@ impl ToolRuntime {
         });
 
         let mut warnings = Vec::new();
-        let jobs_project = match project
+        let jobs_project = project
             .as_deref()
-            .map(str::trim)
-            .filter(|project| !project.is_empty())
-        {
-            Some(project) => self
-                .resolve_project_input_for_auth(project, auth)
-                .await
-                .map(|resolved| resolved.resolved_id)
-                .unwrap_or_else(|_| project.to_string()),
-            None => summary.project.clone().unwrap_or_default(),
-        };
-        let jobs_project = (!jobs_project.is_empty()).then_some(jobs_project);
+            .or(summary.project.as_deref())
+            .filter(|p| !p.is_empty());
         let job_snapshot = self
-            .active_jobs_snapshot(jobs_project.as_deref(), Some(&summary.session_id), auth, 10)
+            .active_jobs_snapshot(jobs_project, Some(&summary.session_id), auth, 10)
             .await;
         let jobs = job_snapshot.to_value();
         if let Some(job_warnings) = jobs.get("warnings").and_then(Value::as_array) {
@@ -427,7 +462,12 @@ impl ToolRuntime {
                 })
                 .unwrap_or_else(|| (Vec::new(), false));
             let (workspace, continuity, observation) = self
-                .handoff_workspace_summary(&project, &continuity_changed_paths, history_complete)
+                .handoff_workspace_summary(
+                    &project,
+                    observed.as_ref(),
+                    &continuity_changed_paths,
+                    history_complete,
+                )
                 .await;
             closeout_workspace = observation;
             output["workspace"] = workspace;
@@ -438,7 +478,9 @@ impl ToolRuntime {
         #[cfg(feature = "workspace-checkpoints")]
         if has_project && include_checkpoints {
             let project = project.clone().unwrap_or_default();
-            let checkpoints = self.handoff_checkpoint_summary(&project, limit).await;
+            let checkpoints = self
+                .handoff_checkpoint_summary(&project, observed.as_ref(), limit)
+                .await;
             output["checkpoints"] = checkpoints;
         }
 
@@ -523,6 +565,16 @@ impl ToolRuntime {
             }
         }
 
+        if let Some(project) = project.as_deref().filter(|_| configured_quality) {
+            self.apply_project_quality_requirements(
+                &mut facts,
+                project,
+                policy_root.as_deref(),
+                &evidence.summary,
+                session_changed_during_snapshot || external_observations_changed_during_snapshot,
+                evidence.revision,
+            );
+        }
         // --- bounded suggested next actions ---
         output["suggested_next_actions"] =
             json!(handoff_suggested_next_actions(&output, &facts, &discussion));
@@ -545,12 +597,8 @@ impl ToolRuntime {
             existing_suggested_actions: output.get("suggested_next_actions"),
         });
 
-        let retained_outputs = super::task_outputs::retained_task_outputs(
-            &projection_closeout_session,
-        )
-        .and_then(|value| {
-            serde_json::from_value::<webcodex_core::task_outputs::TaskOutputs>(value).ok()
-        });
+        let retained_outputs =
+            super::task_outputs::retained_task_outputs(&projection_closeout_session);
         output["acceptance"] = super::acceptance_evidence::acceptance_evidence(
             &facts,
             super::acceptance_evidence::AcceptanceContext {
@@ -563,23 +611,23 @@ impl ToolRuntime {
             },
         );
         if !diagnostic {
-            let mut handoff = json!({
-                "session_id": output["session_id"],
-                "project": output["project"],
-                "handoff_brief": output["handoff_brief"],
-                "acceptance": output["acceptance"],
-            });
-            if let Some(session_ref) = output.get("session_ref") {
-                handoff["session_ref"] = session_ref.clone();
-            }
-            if let Some(workspace_continuity) = output.get("workspace_continuity") {
-                handoff["workspace_continuity"] = workspace_continuity.clone();
-            }
-            if let Some(goal_context) = output.get("goal_context") {
-                handoff["goal_context"] = goal_context.clone();
-            }
+            output
+                .as_object_mut()
+                .expect("handoff output is an object")
+                .retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "session_id"
+                            | "project"
+                            | "handoff_brief"
+                            | "acceptance"
+                            | "session_ref"
+                            | "workspace_continuity"
+                            | "goal_context"
+                    )
+                });
             return Ok(HandoffObservation {
-                result: ToolResult::ok(handoff),
+                result: ToolResult::ok(output),
                 evidence,
                 jobs: job_snapshot,
                 external_observations,
@@ -599,7 +647,7 @@ impl ToolRuntime {
                 *actions = recovery_actions;
             }
         }
-        let mut compact = compact_handoff_output(&output, &facts);
+        let mut compact = handoff_closeout_projection(&output, &facts);
         if snapshot_changed {
             // These optional aggregate completion conclusions require a coherent
             // snapshot. Preserve facts, blockers, history and integrity without
@@ -632,11 +680,21 @@ impl ToolRuntime {
     async fn handoff_workspace_summary(
         &self,
         project: &str,
+        observed: Option<&super::ResolvedProject>,
         session_changed_paths: &[Value],
         history_complete: bool,
     ) -> (Value, Value, Observation<WorkspaceFacts>) {
         let show_result = self
-            .show_changes(project.to_string(), None, Some(false), None, None, None)
+            .show_changes_observation(
+                project.to_string(),
+                None,
+                Some(false),
+                None,
+                None,
+                None,
+                false,
+                observed,
+            )
             .await;
         if !show_result.success {
             // Non-git project or git failure: do not fail the whole handoff.
@@ -736,10 +794,21 @@ impl ToolRuntime {
     /// `last_known_good` checkpoint (preferring `validation_status == passed`)
     /// and a bounded recent list. Never returns validation.commands or diffs.
     #[cfg(feature = "workspace-checkpoints")]
-    async fn handoff_checkpoint_summary(&self, project: &str, limit: usize) -> Value {
-        let list_result = self
-            .workspace_checkpoint_list(project.to_string(), Some(limit))
-            .await;
+    async fn handoff_checkpoint_summary(
+        &self,
+        project: &str,
+        observed: Option<&super::ResolvedProject>,
+        limit: usize,
+    ) -> Value {
+        let list_result = match observed {
+            Some(target) => {
+                self.list_resolved_checkpoints(project, &target.resolved_id, Some(limit))
+            }
+            None => {
+                self.workspace_checkpoint_list(project.to_string(), Some(limit))
+                    .await
+            }
+        };
         if !list_result.success {
             return json!({
                 "latest_last_known_good": Value::Null,
@@ -865,21 +934,16 @@ fn output_recent(tool_failures: &Value, key: &str) -> Value {
     tool_failures.get(key).cloned().unwrap_or_else(|| json!([]))
 }
 
-fn compact_handoff_output(output: &Value, facts: &CloseoutFacts) -> Value {
+fn handoff_closeout_projection(output: &Value, facts: &CloseoutFacts) -> Value {
     let workspace_clean = facts.workspace_clean();
     let workspace_conflicts = facts.workspace_conflicts().unwrap_or(0);
     let mut compact = json!({
         "diagnostic": true,
-        "project": output.get("project").cloned().unwrap_or(Value::Null),
-        "session_id": output.get("session_id").cloned().unwrap_or(Value::Null),
         "workspace_clean": workspace_clean,
         "workspace_conflicts": workspace_conflicts,
         "hygiene_clean": true,
         "jobs": compact_jobs(output.get("jobs").unwrap_or(&Value::Null)),
-        "permissions": compact_permissions(output.get("permissions").unwrap_or(&Value::Null)),
-        "tool_failures": compact_tool_failures(output.get("tool_failures").unwrap_or(&Value::Null)),
         "validation": compact_validation(output.get("validation").unwrap_or(&Value::Null)),
-        "review_evidence": compact_review_evidence(output.get("review_evidence").unwrap_or(&Value::Null)),
         "collaboration": {
             "open_todo_count": output.pointer("/counts/open_todos").and_then(Value::as_u64).unwrap_or(0),
             "high_priority_open_todos": output.get("high_priority_open_todos").cloned().unwrap_or_else(|| json!([])),
@@ -888,18 +952,6 @@ fn compact_handoff_output(output: &Value, facts: &CloseoutFacts) -> Value {
         },
         "work_performed": output.get("work_performed").cloned().unwrap_or_else(|| json!([])),
         "changed_paths": output.get("changed_paths").cloned().unwrap_or_else(|| json!([])),
-        "continuation_feedback": output
-            .get("continuation_feedback")
-            .cloned()
-            .unwrap_or_else(|| json!({
-                "status": "not_applicable",
-                "reason_code": "no_continuation_evidence",
-                "deterministic": true,
-                "llm_summary": false,
-            })),
-        "handoff_brief": output.get("handoff_brief").cloned().unwrap_or(Value::Null),
-        "warnings": output.get("warnings").cloned().unwrap_or_else(|| json!([])),
-        "suggested_next_actions": output.get("suggested_next_actions").cloned().unwrap_or_else(|| json!([])),
     });
     let initial_actions = string_array(output.get("suggested_next_actions"));
     install_closeout_decision(&mut compact, facts, &initial_actions);
@@ -920,16 +972,6 @@ pub(crate) fn compact_jobs(jobs: &Value) -> Value {
     compact
 }
 
-pub(crate) fn compact_permissions(permissions: &Value) -> Value {
-    json!({
-        "required_count": permissions.get("required_count").and_then(Value::as_u64).unwrap_or(0),
-        "manual_approved_count": permissions.get("manual_approved_count").and_then(Value::as_u64).unwrap_or(0),
-        "auto_approved_count": permissions.get("auto_approved_count").and_then(Value::as_u64).unwrap_or(0),
-        "total_approved_count": permissions.get("total_approved_count").and_then(Value::as_u64).unwrap_or(0),
-        "hard_denied_count": permissions.get("hard_denied_count").and_then(Value::as_u64).unwrap_or(0),
-    })
-}
-
 pub(crate) fn compact_tool_failures(tool_failures: &Value) -> Value {
     json!({
         "expected_count": tool_failures.get("expected_count").and_then(Value::as_u64).unwrap_or(0),
@@ -946,17 +988,11 @@ pub(crate) fn compact_validation(validation: &Value) -> Value {
         return validation.clone();
     }
     json!({
-        "status": validation.get("status").cloned().unwrap_or_else(|| json!("not_run")),
-        "reason": validation.get("reason").cloned().unwrap_or_else(|| json!("no_validation_tool_invoked")),
-        "latest_status": validation
-            .get("latest_status")
-            .cloned()
-            .unwrap_or_else(|| compact_validation_latest_status_fallback(validation)),
-        "historical_failures": validation
-            .get("historical_failures")
-            .cloned()
-            .unwrap_or_else(compact_validation_historical_failures_fallback),
-        "cargo_test_zero_tests_run": validation_has_cargo_test_zero_tests(validation),
+        "status": "not_run",
+        "reason": "no_validation_tool_invoked",
+        "latest_status": "unknown",
+        "historical_failures": {"count": 0, "resolved": false, "unresolved": false},
+        "cargo_test_zero_tests_run": false,
     })
 }
 
@@ -966,66 +1002,6 @@ pub(crate) fn validation_has_cargo_test_zero_tests(validation: &Value) -> bool {
             .get("cargo_test_zero_tests_run")
             .and_then(Value::as_bool)
             == Some(true)
-}
-
-pub(crate) fn compact_review_evidence(review_evidence: &Value) -> Value {
-    let tools: Vec<Value> = review_evidence
-        .get("tools")
-        .and_then(Value::as_array)
-        .map(|tools| {
-            tools
-                .iter()
-                .filter_map(Value::as_str)
-                .take(20)
-                .map(|tool| json!(tool))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    json!({
-        "available": review_evidence.get("available").and_then(Value::as_bool).unwrap_or(false),
-        "total": review_evidence.get("total").and_then(Value::as_u64).unwrap_or(0),
-        "read_only_inspection_count": review_evidence
-            .get("read_only_inspection_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        "search_count": review_evidence
-            .get("search_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        "diff_review_count": review_evidence
-            .get("diff_review_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        "workspace_review_count": review_evidence
-            .get("workspace_review_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        "hygiene_review_count": review_evidence
-            .get("hygiene_review_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        "tools": tools,
-    })
-}
-
-fn compact_validation_latest_status_fallback(validation: &Value) -> Value {
-    let latest_status = match validation.get("status").and_then(Value::as_str) {
-        Some("passed") => "passed",
-        Some("failed") => "failed",
-        Some("inconclusive") => "inconclusive",
-        Some("not_run") => "not_run",
-        _ => "unknown",
-    };
-    json!(latest_status)
-}
-
-fn compact_validation_historical_failures_fallback() -> Value {
-    json!({
-        "count": 0,
-        "resolved": false,
-        "unresolved": false,
-    })
 }
 
 pub(crate) fn actionable_unexpected_failure_count(tool_failures: &Value) -> u64 {
@@ -1121,6 +1097,11 @@ fn handoff_suggested_next_actions(
             &mut actions,
             "cargo_test ran zero tests; verify the test filter or command",
         );
+    }
+    if facts.quality_policy_error.is_some() || !facts.required_validation.is_empty() {
+        for action in super::closeout_facts::evaluate_closeout(facts, &[]).actions {
+            push(&mut actions, &action);
+        }
     }
     if actions.is_empty() {
         push(

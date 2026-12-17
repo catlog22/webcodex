@@ -166,6 +166,16 @@ mod real_process {
         }
     }
 
+    async fn spawned_fixture(binary: &Path, pid_file: &Path) -> (CloudflareTransport, i32) {
+        // These tests budget readiness only after the real fixture has started.
+        // start_quick and version verification have separate end-to-end coverage;
+        // their process startup must not consume this phase's short deadline.
+        let transport =
+            CloudflareTransport::spawn(binary, Launch::Quick("http://localhost:2345")).unwrap();
+        let pid = descendant(pid_file).await;
+        (transport, pid)
+    }
+
     async fn assert_dead(pid: i32) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while live(pid) {
@@ -190,7 +200,7 @@ mod real_process {
     async fn cloudflare_real_process_stop_and_eof_drain_owned_tree() {
         let pid_dir = tempfile::tempdir().unwrap();
         let pid_file = pid_dir.path().join("pid");
-        let body = descendant_body(&pid_file, "if read input; then exit 88; fi\n[ -z \"${TUNNEL_TOKEN+x}${OPENAI_API_KEY+x}${WEBCODEX_BOOTSTRAP_KEY+x}\" ] || exit 89\necho https://ready.trycloudflare.com\necho 'Registered tunnel connection' >&2\nwhile :; do sleep 1; done");
+        let body = descendant_body(&pid_file, "if read input; then exit 88; fi\n[ -z \"${TUNNEL_TOKEN+x}${OPENAI_API_KEY+x}${WEBCODEX_BOOTSTRAP_KEY+x}\" ] || exit 89\ncase \"$*\" in *'--protocol http2 --url '*) ;; *) exit 90;; esac\necho https://ready.trycloudflare.com\necho 'Registered tunnel connection' >&2\nwhile :; do sleep 1; done");
         let (_directory, binary) = fixture(&body);
         let (url, mut transport) = CloudflareTransport::start_quick(
             &binary,
@@ -206,6 +216,46 @@ mod real_process {
         assert_dead(pid).await;
         assert!(!transport.is_alive().unwrap());
         transport.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "real process lifecycle evidence; run cloudflare_transport::tests::real_process with --ignored --test-threads=1"]
+    async fn cloudflare_real_process_quick_url_without_edge_connection_is_not_ready() {
+        let pid_dir = tempfile::tempdir().unwrap();
+        let pid_file = pid_dir.path().join("pid");
+        let (_directory, binary) = fixture(&descendant_body(
+            &pid_file,
+            "echo https://pending.trycloudflare.com\nwhile :; do sleep 1; done",
+        ));
+        let (mut transport, pid) = spawned_fixture(&binary, &pid_file).await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let url_observed = {
+                let facts = transport.output.facts.lock().unwrap();
+                assert!(!facts.connected);
+                facts.quick_url.as_deref() == Some("https://pending.trycloudflare.com")
+            };
+            if url_observed {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture URL was not read before the readiness check"
+            );
+            assert!(transport.is_alive().unwrap());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(transport.is_alive().unwrap());
+        assert!(live(pid));
+        let result = transport
+            .wait_ready(false, Instant::now() + Duration::from_millis(400))
+            .await;
+        assert!(result
+            .err()
+            .expect("URL alone must not open ingress")
+            .message
+            .contains("connector startup timed out"));
+        assert_dead(pid).await;
     }
 
     #[tokio::test]
@@ -241,13 +291,16 @@ mod real_process {
                 "while :; do sleep 1; done"
             };
             let (_directory, binary) = fixture(&descendant_body(&pid_file, suffix));
-            let start = CloudflareTransport::start_quick(
-                &binary,
-                "http://localhost:2345",
-                Instant::now() + Duration::from_millis(400),
-            );
-            let (result, pid) = tokio::join!(start, descendant(&pid_file));
+            let (mut transport, pid) = spawned_fixture(&binary, &pid_file).await;
+            let result = transport
+                .wait_ready(false, Instant::now() + Duration::from_millis(400))
+                .await;
             let error = result.err().expect("fixture should fail startup");
+            assert!(error.message.contains(if parent_exits {
+                "exited before connector readiness"
+            } else {
+                "connector startup timed out"
+            }));
             assert!(!serde_json::to_string(&error)
                 .unwrap()
                 .contains("secret-token"));
@@ -258,23 +311,59 @@ mod real_process {
     #[tokio::test]
     #[ignore = "real process lifecycle evidence; run cloudflare_transport::tests::real_process with --ignored --test-threads=1"]
     async fn cloudflare_real_process_named_uses_only_private_token_file_and_empty_config() {
-        let (_directory,binary) = fixture("case \"$*\" in *'--no-autoupdate run --token-file '*) ;; *) exit 90;; esac\n[ \"$1\" = tunnel ] && [ \"$2\" = --config ] || exit 91\n[ \"$(cat \"$3\")\" = '{}' ] || exit 92\nfor arg; do last=\"$arg\"; done\n[ \"$(cat \"$last\")\" = 'private-fixture-token' ] || exit 93\necho 'Registered tunnel connection' >&2\nwhile :; do sleep 1; done");
-        let token_dir = tempfile::tempdir().unwrap();
-        let token_file = token_dir.path().join("token");
-        write_new_private(&token_file, b"private-fixture-token").unwrap();
-        let mut transport = CloudflareTransport::start_named(
+        for (protocol, flags) in [
+            (CloudflareProtocol::Auto, ""),
+            (CloudflareProtocol::Http2, "--protocol http2 "),
+            (CloudflareProtocol::Quic, "--protocol quic "),
+        ] {
+            let (_directory, binary) = fixture(&format!(
+                r#"
+[ "$1" = tunnel ] && [ "$2" = --config ] || exit 91
+[ "$(cat "$3")" = '{{}}' ] || exit 92
+shift 3
+for arg; do last="$arg"; done
+[ "$*" = "--no-autoupdate {flags}run --token-file $last" ] || exit 90
+[ "$(cat "$last")" = 'private-fixture-token' ] || exit 93
+echo 'Registered tunnel connection' >&2
+while :; do sleep 1; done"#
+            ));
+            let token_dir = tempfile::tempdir().unwrap();
+            let token_file = token_dir.path().join("token");
+            write_new_private(&token_file, b"private-fixture-token").unwrap();
+            let mut transport = CloudflareTransport::start_named(
+                &binary,
+                "https://mcp.example.test",
+                protocol,
+                &token_file,
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap();
+            let owned_dir = transport._directory.path().to_path_buf();
+            assert!(owned_dir.join("tunnel-token").is_file());
+            transport.stop().await.unwrap();
+            drop(transport);
+            assert!(!owned_dir.exists());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "spawns a local cloudflared fixture"]
+    async fn cloudflare_failed_version_command_never_starts_the_connector() {
+        let (dir, binary) = fixture("exit 1");
+        let marker = dir.path().join("launched");
+        std::fs::write(&binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo untrusted >&2; exit 1; fi\ntouch \"$(dirname \"$0\")/launched\"\n").unwrap();
+        let error = CloudflareTransport::start_quick(
             &binary,
-            "https://mcp.example.test",
-            &token_file,
-            Instant::now() + Duration::from_secs(3),
+            "http://127.0.0.1:2345",
+            Instant::now() + VERSION_TIMEOUT,
         )
         .await
+        .err()
         .unwrap();
-        let owned_dir = transport._directory.path().to_path_buf();
-        assert!(owned_dir.join("tunnel-token").is_file());
-        transport.stop().await.unwrap();
-        drop(transport);
-        assert!(!owned_dir.exists());
+        assert!(!error.message.contains("untrusted"));
+        assert_eq!(start_failure_code(error), "cloudflare_version_check_failed");
+        assert!(!marker.exists());
     }
 
     #[tokio::test]
@@ -303,4 +392,20 @@ mod real_process {
         assert!(matches!(task.await, Err(error) if error.is_cancelled()));
         assert_dead(pid).await;
     }
+}
+
+#[tokio::test]
+async fn cloudflare_version_check_failure_is_distinct_from_connector_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = verify_supported_binary(
+        &dir.path().join("missing"),
+        Instant::now() + VERSION_TIMEOUT,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(start_failure_code(error), "cloudflare_version_check_failed");
+    assert_eq!(
+        start_failure_code(transport_error("fixture")),
+        "cloudflare_start_failed"
+    );
 }

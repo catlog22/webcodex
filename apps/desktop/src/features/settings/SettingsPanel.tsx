@@ -6,7 +6,8 @@ import { desktopApi } from "../../lib/desktop-api";
 import { desktopIdentity, readDesktopObservation } from "../../lib/desktop-observation";
 import type { DesktopError, DesktopState, TunnelProxyMode } from "../../models/topology";
 import { LANGUAGES, useLocale } from "../../i18n/locale";
-import { desktopErrorPresentation, normalizeDesktopError } from "../../i18n/presentation";
+import { normalizeDesktopError } from "../../i18n/presentation";
+import { DesktopErrorAlert } from "../../components/DesktopErrorAlert";
 import { useProduct } from "../../i18n/product";
 import type { RunnerSettings } from "../../models/topology";
 import { ComputerPermissions } from "./ComputerPermissions";
@@ -15,6 +16,8 @@ import { PowerShellInstallGuidance } from "./PowerShellInstallGuidance";
 import { APPEARANCES, useAppearance } from "../../hooks/useAppearance";
 import { AccentPicker } from "../../components/AccentPicker";
 import { RunnerCapacityPanel } from "./RunnerCapacityPanel";
+import { BrowserRuntimeStatus } from "../dashboard/BrowserRuntimeStatus";
+import { WorkspaceStatus } from "../workspace/WorkspaceStatus";
 import { RuntimePanel } from "./RuntimePanel";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { AboutPanel } from "./AboutPanel";
@@ -119,16 +122,11 @@ function SettingsView({
       if (current()) setLoadingRunnerSettings(false);
     }
   }, [identity, expectedTarget]);
-  useEffect(() => { void refreshRunnerSettings(); }, [refreshRunnerSettings]);
-  const previousOperation = useRef(state.current_operation?.kind);
   useEffect(() => {
-    const wasRefresh = previousOperation.current === "runtime_refresh";
-    previousOperation.current = state.current_operation?.kind;
-    if (wasRefresh && !operationBusy && runnerSettingsError
-      && ["desktop_operation_busy", "desktop_state_unavailable"].includes(runnerSettingsError.code)) {
-      void refreshRunnerSettings();
-    }
-  }, [state.current_operation?.kind, operationBusy, runnerSettingsError, refreshRunnerSettings]);
+    if (operationBusy) return;
+    void refreshRunnerSettings();
+    return () => reading.current?.abort();
+  }, [operationBusy, refreshRunnerSettings]);
   useEffect(() => {
     let cancelled = false;
     void desktopApi.getLaunchAtLogin().then(enabled => {
@@ -207,7 +205,7 @@ function SettingsView({
         <h2 id="settings-general-title">{p("general")}</h2>
         <div className="setting-row"><label htmlFor="desktop-settings-locale">{t("locale.label")}</label><Select id="desktop-settings-locale" value={locale} onChange={value => { if (value) setLocale(value as typeof locale); }} data-webcodex-control="locale" data={LANGUAGES.map(language => ({ ...language }))} allowDeselect={false} /></div>
         <div className="setting-row"><label htmlFor="desktop-settings-appearance">{t("appearance.label")}</label><Select id="desktop-settings-appearance" value={appearance} onChange={value => { if (value) setAppearance(value as typeof appearance); }} data-webcodex-control="appearance" data={APPEARANCES.map(value => ({ value, label: t(`appearance.${value}`) }))} allowDeselect={false} /></div>
-        <div className="setting-row"><label htmlFor="desktop-settings-selection">{t("selection.label")}</label><Select id="desktop-settings-selection" value={selectionColor} onChange={value => { if (value === "accent" || value === "monochrome") setSelectionColor(value); }} data={[{ value: "accent", label: t("selection.accent") }, { value: "monochrome", label: t("selection.monochrome") }]} allowDeselect={false} /></div>
+        <div className="setting-row"><label htmlFor="desktop-settings-selection"><span className="selection-preview" aria-hidden="true" />{t("selection.label")}</label><Select id="desktop-settings-selection" value={selectionColor} onChange={value => { if (value === "accent" || value === "monochrome") setSelectionColor(value); }} data={[{ value: "accent", label: t("selection.accent") }, { value: "monochrome", label: t("selection.monochrome") }]} allowDeselect={false} /></div>
         <div className="setting-row"><span>{t("accent.label")}</span><AccentPicker color={accent} onChange={setAccent} /></div>
         <div className="setting-row"><label htmlFor="desktop-launch-at-login">{t("settings.launchAtLogin")}</label><input id="desktop-launch-at-login" className="desktop-switch" type="checkbox" checked={launchAtLogin ?? false} onChange={event => void updateLaunchAtLogin(event.target.checked)} disabled={launchAtLogin === null || savingLaunchAtLogin} data-webcodex-control="launch-at-login" /></div>
         {launchAtLoginError && <SettingsError error={launchAtLoginError} />}
@@ -220,18 +218,17 @@ function SettingsView({
       {visited.includes("access") && <ComputerPermissions />}
       </div>
       <div id="desktop-settings-diagnostics" hidden={section !== "diagnostics"}>
-        {visited.includes("diagnostics") && <DiagnosticsPanel state={state} onState={onState} onActivity={onActivity} onRuntime={() => selectSection("runtime")} onConnection={onConnection} />}
+        {visited.includes("diagnostics") && <DiagnosticsPanel status={section === "diagnostics" && <><WorkspaceStatus state={state} /><BrowserRuntimeStatus state={state} /></>} state={state} onState={onState} onActivity={onActivity} onRuntime={() => selectSection("runtime")} onConnection={onConnection} />}
       </div>
       <div id="desktop-settings-network" hidden={section !== "network"} className="settings-network">
-        <h2>{t("settings.tunnelProxy")}</h2>
+        <dl className="detail-list" data-webcodex-tunnel-routing>
+          <div><dt>{p("tunnelStatus")}</dt><dd>{p(exposureStatusKey(state.readiness.exposure))}</dd></div>
+          <div><dt>{p("effectiveConnectionPath")}</dt><dd>{effectiveProxyPath}</dd></div>
+          <div><dt>{p("detectedProxy")}</dt><dd>{detectedProxy}</dd></div>
+          <div><dt>{p("configuredMode")}</dt><dd>{configuredProxyMode}</dd></div>
+        </dl>
         <div className="field-group"><label htmlFor="desktop-tunnel-proxy-mode">{t("settings.tunnelProxy")}</label><Select id="desktop-tunnel-proxy-mode" value={proxyMode} onChange={value => { if (value) setProxyMode(value as TunnelProxyMode); }} disabled={savingProxy || operationBusy} data-webcodex-control="tunnel-proxy-mode" data={[{ value: "auto", label: t("settings.tunnelProxyAuto") }, { value: "direct", label: t("settings.tunnelProxyDirect") }, { value: "custom", label: t("settings.tunnelProxyCustom") }]} allowDeselect={false} /></div>
         {proxyMode === "custom" && <div className="field-group"><label htmlFor="desktop-tunnel-proxy-url">{t("settings.tunnelProxyCustomUrl")}</label><input id="desktop-tunnel-proxy-url" value={customProxy} onChange={event => setCustomProxy(event.target.value)} placeholder="http://127.0.0.1:7890" disabled={savingProxy || operationBusy} spellCheck={false} data-webcodex-control="tunnel-proxy-url" /></div>}
-        <dl className="detail-list" data-webcodex-tunnel-routing>
-          <div><dt>{p("configuredMode")}</dt><dd>{configuredProxyMode}</dd></div>
-          <div><dt>{p("detectedProxy")}</dt><dd>{detectedProxy}</dd></div>
-          <div><dt>{p("effectiveConnectionPath")}</dt><dd>{effectiveProxyPath}</dd></div>
-          <div><dt>{p("tunnelStatus")}</dt><dd>{p(exposureStatusKey(state.readiness.exposure))}</dd></div>
-        </dl>
         <button type="button" className="secondary-button" onClick={() => void saveProxy()} disabled={savingProxy || operationBusy || (proxyMode === "custom" && !customProxy.trim())} data-webcodex-action="save-tunnel-proxy">{savingProxy ? p("loading") : p("saveApply")}</button>
         {proxyError && <SettingsError error={proxyError} />}
       </div>
@@ -240,9 +237,10 @@ function SettingsView({
         <section className="settings-section">
         <h2>{p("serviceControls")}</h2><p className="field-help">{p("serviceControlsHelp")}</p>
         {visited.includes("runtime") && <LocalServicesPanel state={state} onState={onState} />}
+        {onChangeSetup && !state.topology && <button type="button" className="secondary-button" data-webcodex-action="advanced-runtime-setup" disabled={operationBusy} onClick={onChangeSetup}>{t("setup.prepareComputer")}</button>}
         <details className="workspace-technical"><summary>{p("advanced")}</summary>
         <div className="connection-actions">
-          {onChangeSetup && <button type="button" className="secondary-button" disabled={operationBusy} onClick={onChangeSetup}>{p("changeServer")}</button>}
+          {onChangeSetup && state.topology && <button type="button" className="secondary-button" disabled={operationBusy} onClick={onChangeSetup}>{p("changeServer")}</button>}
           {!state.persistent_environment && onStopRuntime && state.topology?.server.kind === "local" && state.readiness.runtime_ready && <button type="button" className="secondary-button" disabled={operationBusy} onClick={onStopRuntime}>{p("stop")} WebCodex</button>}
         </div>
         {!state.persistent_environment && runnerSettings && <><p className="field-help">{p("restartRunnerHelp")}</p><button type="button" className="secondary-button" disabled={operationBusy || restartingRunner || loadingRunnerSettings || Boolean(runnerSettingsError) || !runnerSettings.can_restart} data-webcodex-action="restart-owned-runner" onClick={() => void restartRunner()}>{p("restartRunner")}</button></>}
@@ -267,19 +265,12 @@ function SettingsView({
 }
 
 function SettingsError({ error, onRetry }: { error: DesktopError; onRetry?: () => void }) {
-  const { t } = useLocale();
   const p = useProduct();
-  const presentation = desktopErrorPresentation(error, t);
   return (
-    <div className="error-card" role="alert">
-      <strong>{presentation.title}</strong>
-      <span>{presentation.action}</span>
-      <details>
-        <summary>{t("common.details")}</summary>
-        <code>{error.code}</code>
-        <p>{error.message}</p>
-      </details>
-      {onRetry && <button type="button" className="secondary-button" onClick={onRetry}>{p("refresh")}</button>}
-    </div>
+    <DesktopErrorAlert
+      error={error}
+      showSafeMessage
+      extraActions={onRetry ? <button type="button" className="secondary-button" onClick={onRetry}>{p("refresh")}</button> : undefined}
+    />
   );
 }

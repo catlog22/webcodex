@@ -12,7 +12,16 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
+use webcodex_environment::CloudflareProtocol;
 use webcodex_process::ManagedChild;
+
+enum Launch<'a> {
+    Quick(&'a str),
+    Named {
+        token_file: &'a Path,
+        protocol: CloudflareProtocol,
+    },
+}
 
 const MAX_LINE_BYTES: usize = 4096;
 const MAX_TOKEN_BYTES: u64 = 64 * 1024;
@@ -54,7 +63,26 @@ pub(crate) struct CloudflareTransport {
 }
 
 pub(crate) async fn prepare_cloudflared() -> Result<PathBuf, ProductError> {
-    super::cloudflared_service::resolve_cloudflared().await
+    super::cloudflared_service::installed_cloudflared().await
+}
+
+/// Interactive user-initiated connection start may download the pinned,
+/// SHA256-verified managed cloudflared binary when no local binary is present.
+/// Unattended boot autostart keeps using `prepare_cloudflared()`.
+pub(crate) async fn prepare_cloudflared_interactive(
+    progress: impl Fn(&'static str),
+) -> Result<PathBuf, ProductError> {
+    super::cloudflared_service::resolve_cloudflared(progress).await
+}
+
+/// Prepare the signed-in user's component for a separately hosted connection.
+pub async fn prepare_user_cloudflare_component() -> Result<(), &'static str> {
+    let binary = prepare_cloudflared_interactive(|_| {})
+        .await
+        .map_err(|error| error.code)?;
+    verify_supported_binary(&binary, Instant::now() + VERSION_TIMEOUT)
+        .await
+        .map_err(|error| error.code)
 }
 
 pub(crate) fn valid_quick_origin(origin: &str) -> bool {
@@ -72,7 +100,7 @@ impl CloudflareTransport {
         validate_ingress(ingress)?;
         verify_supported_binary(binary, deadline).await?;
         check_start_deadline(deadline)?;
-        let mut transport = Self::spawn(binary, Some(ingress), None)?;
+        let mut transport = Self::spawn(binary, Launch::Quick(ingress))?;
         transport.wait_ready(false, deadline).await?;
         let url = transport
             .output
@@ -90,22 +118,25 @@ impl CloudflareTransport {
     pub(crate) async fn start_named(
         binary: &Path,
         origin: &str,
+        protocol: CloudflareProtocol,
         token_file: &Path,
         deadline: Instant,
     ) -> Result<Self, ProductError> {
         validate_origin(origin)?;
         verify_supported_binary(binary, deadline).await?;
         check_start_deadline(deadline)?;
-        let mut transport = Self::spawn(binary, None, Some(token_file))?;
+        let mut transport = Self::spawn(
+            binary,
+            Launch::Named {
+                token_file,
+                protocol,
+            },
+        )?;
         transport.wait_ready(true, deadline).await?;
         Ok(transport)
     }
 
-    fn spawn(
-        binary: &Path,
-        ingress: Option<&str>,
-        token_file: Option<&Path>,
-    ) -> Result<Self, ProductError> {
+    fn spawn(binary: &Path, launch: Launch<'_>) -> Result<Self, ProductError> {
         let binary = std::fs::canonicalize(binary)
             .map_err(|_| transport_error("Cloudflare executable is unavailable"))?;
         let directory = private_directory()?;
@@ -118,22 +149,36 @@ impl CloudflareTransport {
             .arg("--config")
             .arg(&config)
             .arg("--no-autoupdate");
-        if let Some(ingress) = ingress {
-            command.arg("--url").arg(ingress);
-        } else {
-            let token_file = token_file
-                .ok_or_else(|| transport_error("Cloudflare tunnel token file is missing"))?;
-            let metadata = std::fs::symlink_metadata(token_file).map_err(|_| token_error())?;
-            if !metadata.file_type().is_file() || metadata.len() > MAX_TOKEN_BYTES {
-                return Err(token_error());
+        match launch {
+            // Avoid UDP retry backoff during Quick onboarding.
+            Launch::Quick(ingress) => {
+                command.args(["--protocol", "http2", "--url", ingress]);
             }
-            let token = read_private_value(token_file).map_err(|_| token_error())?;
-            if token.len() as u64 > MAX_TOKEN_BYTES || token.contains(['\r', '\n']) {
-                return Err(token_error());
+            Launch::Named {
+                token_file,
+                protocol,
+            } => {
+                match protocol {
+                    CloudflareProtocol::Auto => {}
+                    CloudflareProtocol::Http2 => {
+                        command.args(["--protocol", "http2"]);
+                    }
+                    CloudflareProtocol::Quic => {
+                        command.args(["--protocol", "quic"]);
+                    }
+                }
+                let metadata = std::fs::symlink_metadata(token_file).map_err(|_| token_error())?;
+                if !metadata.file_type().is_file() || metadata.len() > MAX_TOKEN_BYTES {
+                    return Err(token_error());
+                }
+                let token = read_private_value(token_file).map_err(|_| token_error())?;
+                if token.len() as u64 > MAX_TOKEN_BYTES || token.contains(['\r', '\n']) {
+                    return Err(token_error());
+                }
+                let protected_copy = directory.path().join("tunnel-token");
+                write_new_private(&protected_copy, token.as_bytes()).map_err(|_| token_error())?;
+                command.arg("run").arg("--token-file").arg(protected_copy);
             }
-            let protected_copy = directory.path().join("tunnel-token");
-            write_new_private(&protected_copy, token.as_bytes()).map_err(|_| token_error())?;
-            command.arg("run").arg("--token-file").arg(protected_copy);
         }
         let (child, output) = spawn_drained(&mut command)?;
         Ok(Self {
@@ -159,7 +204,7 @@ impl CloudflareTransport {
                 if named {
                     facts.connected
                 } else {
-                    facts.quick_url.is_some()
+                    facts.quick_url.is_some() && facts.connected
                 }
             });
             if ready {
@@ -247,8 +292,15 @@ fn isolated_command_with(
 }
 
 fn spawn_drained(command: &mut Command) -> Result<(ManagedChild, Arc<OutputState>), ProductError> {
-    let mut child = ManagedChild::spawn(command)
-        .map_err(|_| transport_error("Could not start the Cloudflare executable"))?;
+    let mut child = ManagedChild::spawn_with_options(
+        command,
+        webcodex_process::SpawnOptions {
+            #[cfg(windows)]
+            windows_creation_flags: windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| transport_error("Could not start the Cloudflare executable"))?;
     let stdout = child
         .child_mut()
         .stdout
@@ -402,14 +454,39 @@ async fn cloudflared_binary_version_until(
         .lock()
         .ok()
         .and_then(|facts| facts.version)
-        .ok_or_else(|| transport_error("Cloudflare executable did not report a supported version"))
+        .ok_or_else(|| {
+            ProductError::new(
+                "cloudflare_version_unsupported",
+                "Cloudflare executable did not report a supported version",
+                Some("Update cloudflared and reconnect."),
+            )
+        })
+}
+
+pub(crate) fn start_failure_code(error: ProductError) -> &'static str {
+    match error.code {
+        "tunnel_unavailable" => "cloudflare_start_failed",
+        code => code,
+    }
 }
 
 async fn verify_supported_binary(binary: &Path, deadline: Instant) -> Result<(), ProductError> {
     let deadline = deadline.min(Instant::now() + VERSION_TIMEOUT);
-    if cloudflared_binary_version_until(binary, deadline).await? < MIN_VERSION {
-        return Err(transport_error(
+    let version = match cloudflared_binary_version_until(binary, deadline).await {
+        Err(error) if error.code == "tunnel_unavailable" => {
+            return Err(ProductError::new(
+                "cloudflare_version_check_failed",
+                error.message,
+                Some("Check executable permissions and WEBCODEX_CLOUDFLARED_BIN, then retry."),
+            ));
+        }
+        result => result?,
+    };
+    if version < MIN_VERSION {
+        return Err(ProductError::new(
+            "cloudflare_version_unsupported",
             "Cloudflare requires cloudflared 2025.4.0 or later",
+            Some("Update cloudflared and reconnect."),
         ));
     }
     Ok(())

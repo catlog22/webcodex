@@ -99,12 +99,32 @@ Runner policy 中的 `allowed_roots` 控制项目可以在哪里注册或创建�
 [policy]
 allow_cwd_anywhere = false
 allowed_roots = ["/root/git"]
+# 新创建的 managed worktree 可选的集中目录。
+managed_worktree_root = "/srv/webcodex-worktrees"
 ```
+
+Managed-worktree bootstrap 使用相同的边界。Runner 可以派生私有 managed
+namespace，使模型无需提供目标路径；但该 namespace 与最终 Project 仍必须符合有效的
+`allowed_roots` policy（除非 `allow_cwd_anywhere=true`）。如果多个 allowed root 需要
+集中放置新 worktree，可将 `managed_worktree_root` 设置为有效 allowed root 内的绝对、
+已存在且不含符号链接/重定向的目录，并且不能位于 source checkout 内。配置检查或 reload
+遇到无效值会直接拒绝，绝不会静默回退到派生 namespace。该值支持 hot reload，只影响今后
+的创建，并会在创建和 resume 时重新验证；已有 managed worktree 不会移动或静默改向。
+Project selector 或 Project ref 不会扩大此文件系统 authority。
 
 ### 运行时注册项目
 
 runtime 工具 `register_project` 与 `create_project` 让客户端在在线 Runner 上
 注册已有目录或创建新目录，受 Runner 的 `allowed_roots` policy 约束。
+
+管理员接口 `POST /api/admin/projects/register` 与
+`POST /api/admin/projects/create` 使用与这些工具相同的跨平台路径校验。
+无论 Server 运行在哪个操作系统，都应传入所选 Runner 上的绝对路径，例如
+`/srv/projects/demo`、`D:\projects\demo` 或 `D:/projects/demo`。
+JSON 中的反斜杠需要转义：`"path": "D:\\projects\\demo"`；不必改用 Windows verbatim 路径。
+管理员 API 会拒绝空路径、相对路径、盘符相对路径（`D:demo`）、含 NUL 的路径和
+超过 4096 字节的路径。原生路径校验、规范化及 `allowed_roots` 检查仍由 Runner 执行。
+Windows 上的已有 UNC/verbatim-UNC 目录只能在已授权根目录内注册；仍不支持在网络共享上创建 Project。
 
 ## Skill 来源
 
@@ -316,6 +336,14 @@ provider 不会整体继承 Runner 环境。`env_from_env` 只复制显式列出
 把 credential 映射给 provider，就等于把这份 credential 委托给该 provider process。provider 可以按自身实现使用它，也可以通过正常 tool result 返回派生值甚至原始值；WebCodex 不会尝试对任意 provider output 做 secret redaction。因此应把 configured provider 视为 credential recipient，使用 least-privilege provider credential，并注意任何拥有 `mcp:local` 权限的 caller 都能行使这些 credential 为 provider 提供的能力。
 
 provider connection 在第一次真实交互时启动，并在健康时复用。发生 fatal stdio/protocol failure 时只会退休当前 connection；WebCodex 绝不会重放刚才失败的 request。后续由 caller 明确发起的新 request 可以在同一逻辑 provider identity 下建立新 connection；effectful `tools/call` 在 dispatch 前仍会重新 `tools/list` 并核对已绑定 schema。Server 只看到逻辑 provider `id`/`name`，不会拿到 executable path、环境 value、PID、stderr 或 Runner credential。`mcp_tool(action=list)` 只表示 provider id 是否可路由。`mcp_tool(action=status, server=...)` 是纯 Runner-side lifecycle observation，不会启动、initialize 或 ping provider，只返回 `never_started`、`healthy`、`connection_retired` 或 `busy`。这里的 `healthy` 只表示当前保留 connection 的子进程仍在运行，不代表执行过端到端 MCP health probe。`list(server=...)` 与 `describe` 才会与 provider 交互。
+
+### Windows 进程身份与外部 broker
+
+在 Windows 上，每个直接 stdio provider 子进程都以 Runner 现有的 process identity 运行。gateway 没有 per-provider `run_as` 或 user-token selector，也不会 provision Scheduled Task、验证 broker 的 token SID，或在配置中嵌入 provider 密码。`env_from_env` 只控制环境变量，不改变 Windows security principal。
+
+由 operator 自行管理的 restricted-account broker 或 authenticated local-pipe/stdio bridge 属于自管集成，位于 Runner 的身份与 process-tree 边界之外。WebCodex 尚未验证或认证此类 bridge；Runner 不负责外部 broker 的 pipe ACL、重启、跨进程 cancellation 或清理。operator 应在 identity/ACL 不匹配时 fail closed，限制 broker 的工具与路径，为 I/O 和 timeout 设界，记录拒绝审计，并避免重放结果不确定的 effectful call。
+
+gateway 只拥有其直接 provider connection。fatal transport/protocol failure 会退休该 connection，且不会重放失败 request。后续明确 request 可以建立新的直接 stdio connection，但不会重启外部 broker，也不保证从 broker/pipe 故障中恢复。
 
 ### Provider-side gateway V1 compatibility
 

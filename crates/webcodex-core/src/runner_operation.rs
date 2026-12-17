@@ -463,10 +463,12 @@ pub enum RunnerProjectOperationKind {
     Register,
     Create,
     ResolveOrRegister,
+    ProbeIdentity,
     PrepareManagedWorktree,
     LifecycleEnable,
     LifecycleDisable,
     LifecycleUnregister,
+    UpdateAllowPatch,
 }
 
 impl RunnerProjectOperationKind {
@@ -475,10 +477,12 @@ impl RunnerProjectOperationKind {
             Self::Register => "register_project",
             Self::Create => "create_project",
             Self::ResolveOrRegister => "resolve_or_register_project",
+            Self::ProbeIdentity => "project_probe_identity",
             Self::PrepareManagedWorktree => "prepare_managed_worktree",
             Self::LifecycleEnable => "project_lifecycle_enable",
             Self::LifecycleDisable => "project_lifecycle_disable",
             Self::LifecycleUnregister => "project_lifecycle_unregister",
+            Self::UpdateAllowPatch => "project_update_allow_patch",
         }
     }
 
@@ -487,10 +491,12 @@ impl RunnerProjectOperationKind {
             "register_project" => Self::Register,
             "create_project" => Self::Create,
             "resolve_or_register_project" => Self::ResolveOrRegister,
+            "project_probe_identity" => Self::ProbeIdentity,
             "prepare_managed_worktree" => Self::PrepareManagedWorktree,
             "project_lifecycle_enable" => Self::LifecycleEnable,
             "project_lifecycle_disable" => Self::LifecycleDisable,
             "project_lifecycle_unregister" => Self::LifecycleUnregister,
+            "project_update_allow_patch" => Self::UpdateAllowPatch,
             _ => return None,
         })
     }
@@ -3447,10 +3453,12 @@ mod tests {
             RunnerProjectOperationKind::Register,
             RunnerProjectOperationKind::Create,
             RunnerProjectOperationKind::ResolveOrRegister,
+            RunnerProjectOperationKind::ProbeIdentity,
             RunnerProjectOperationKind::PrepareManagedWorktree,
             RunnerProjectOperationKind::LifecycleEnable,
             RunnerProjectOperationKind::LifecycleDisable,
             RunnerProjectOperationKind::LifecycleUnregister,
+            RunnerProjectOperationKind::UpdateAllowPatch,
         ] {
             operations.push(RunnerOperation::Project(RunnerProjectOperation {
                 kind,
@@ -3526,10 +3534,12 @@ mod tests {
             "register_project",
             "create_project",
             "resolve_or_register_project",
+            "project_probe_identity",
             "prepare_managed_worktree",
             "project_lifecycle_enable",
             "project_lifecycle_disable",
             "project_lifecycle_unregister",
+            "project_update_allow_patch",
             "computer_list_windows",
             "computer_list_applications",
             "computer_launch_application",

@@ -124,6 +124,27 @@ impl EnvironmentStore {
         })?;
         Ok(EnvironmentLock { _file: file })
     }
+    /// A user task may first start before setup commits environment.json.
+    #[cfg(windows)]
+    pub fn desktop_user_task_environment(&self) -> SetupResultValue<Option<EnvironmentRecord>> {
+        match self.load_environment()? {
+            Some(record) => Ok(Some(record)),
+            None => Ok(self.load_journal()?.map(|journal| journal.environment)),
+        }
+    }
+    /// Non-secret locator for a packaged Windows user task. The Desktop host
+    /// must verify that the located Desktop state selects this exact Runner.
+    #[cfg(windows)]
+    pub fn desktop_data_dir(&self) -> SetupResultValue<Option<PathBuf>> {
+        self.read_json("desktop-data-dir.json")
+    }
+    #[cfg(windows)]
+    pub fn save_desktop_data_dir(&self, path: &Path) -> SetupResultValue<()> {
+        if self.desktop_data_dir()?.as_deref() != Some(path) {
+            self.write_json("desktop-data-dir.json", &path)?;
+        }
+        Ok(())
+    }
     pub fn load_journal(&self) -> SetupResultValue<Option<SetupJournal>> {
         self.read_json("setup.json")
     }
@@ -320,7 +341,7 @@ pub(crate) fn open_private(path: &Path, create_new: bool) -> SetupResultValue<Fi
 
 pub(crate) fn read_private(path: &Path) -> SetupResultValue<Vec<u8>> {
     let metadata = std::fs::symlink_metadata(path).map_err(|_| SetupDiagnostic::io())?;
-    if !metadata.is_file() || metadata.is_symlink() || metadata.len() > MAX_STATE_BYTES {
+    if !metadata.is_file() || is_link(&metadata) || metadata.len() > MAX_STATE_BYTES {
         return Err(SetupDiagnostic::io());
     }
     let mut file = open_existing_private(path, false)?;
@@ -333,6 +354,107 @@ pub(crate) fn read_private(path: &Path) -> SetupResultValue<Vec<u8>> {
         return Err(SetupDiagnostic::io());
     }
     Ok(bytes)
+}
+
+/// Read an existing legacy configuration or registry source during migration.
+/// Rejects symlinks, reparse points, non-regular files, oversize files, foreign
+/// owners, and world-writable files while accepting legacy 0644 project registry
+/// files and inherited Windows user-profile ACLs before tightening on copy.
+pub(crate) fn read_legacy_source(path: &Path) -> SetupResultValue<Vec<u8>> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| SetupDiagnostic::io())?;
+    if !metadata.is_file() || is_link(&metadata) || metadata.len() > MAX_STATE_BYTES {
+        return Err(SetupDiagnostic::io());
+    }
+    #[cfg(windows)]
+    {
+        let expected = crate::service::current_account()
+            .map_err(crate::native::service_error)?
+            .identity;
+        if windows_path_owner(path)? != expected {
+            return Err(SetupDiagnostic::io());
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options.open(path).map_err(|_| SetupDiagnostic::io())?;
+    let opened = file.metadata().map_err(|_| SetupDiagnostic::io())?;
+    if !opened.is_file() {
+        return Err(SetupDiagnostic::io());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.uid() != unsafe { libc::geteuid() }
+            || opened.mode() & 0o002 != 0
+            || opened.nlink() != 1
+        {
+            return Err(SetupDiagnostic::io());
+        }
+    }
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut file)
+        .take(MAX_STATE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| SetupDiagnostic::io())?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return Err(SetupDiagnostic::io());
+    }
+    Ok(bytes)
+}
+
+/// Append one generated assignment without replacing the operator's file or
+/// its installed service ACL. Until the activation byte is durable even a
+/// partial append is just a comment to both the new and the old Server.
+pub(crate) fn append_private_env_line(
+    path: &Path,
+    expected: &[u8],
+    line: &str,
+) -> SetupResultValue<()> {
+    use std::io::{Seek, SeekFrom};
+    let (first, tail) = line
+        .as_bytes()
+        .split_first()
+        .ok_or_else(SetupDiagnostic::io)?;
+    let separator = usize::from(!expected.ends_with(b"\n"));
+    let activation = expected.len() + separator;
+    if !first.is_ascii_uppercase()
+        || line.contains(['\n', '\r'])
+        || activation + line.len() + 1 > MAX_STATE_BYTES as usize
+    {
+        return Err(SetupDiagnostic::io());
+    }
+    validate_existing_private_directory(path.parent().ok_or_else(SetupDiagnostic::io)?)?;
+    let mut file = open_existing_private(path, true)?;
+    let mut current = Vec::new();
+    Read::by_ref(&mut file)
+        .take(MAX_STATE_BYTES + 1)
+        .read_to_end(&mut current)
+        .map_err(|_| SetupDiagnostic::io())?;
+    if current != expected {
+        return Err(SetupDiagnostic::new(
+            "server_configuration_changed",
+            "The Server configuration changed during setup",
+            "Inspect the current configuration before resuming",
+        ));
+    }
+    let mut append = || -> std::io::Result<()> {
+        if separator != 0 {
+            file.write_all(b"\n")?;
+        }
+        file.write_all(b"#")?;
+        file.write_all(tail)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        file.seek(SeekFrom::Start(activation as u64))?;
+        file.write_all(std::slice::from_ref(first))?;
+        file.sync_all()
+    };
+    append().map_err(|_| SetupDiagnostic::io())
 }
 
 pub(crate) fn atomic_private_write(path: &Path, bytes: &[u8]) -> SetupResultValue<()> {
@@ -391,6 +513,11 @@ pub(crate) fn secure_windows_path(path: &Path) -> SetupResultValue<()> {
     let sid = crate::service::current_account()
         .map_err(crate::native::service_error)?
         .identity;
+    // Current-user installations may live below an administrator-owned folder
+    // with an inherited Modify ACL but no WRITE_OWNER grant. Resetting an
+    // already-correct owner along with the DACL fails with ACCESS_DENIED (5),
+    // whereas setting only the protected DACL succeeds. Never skip the DACL.
+    let owner_is_current = windows_path_owner(path)? == sid;
     let sddl: Vec<u16> = format!("O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})\0")
         .encode_utf16()
         .collect();
@@ -421,9 +548,17 @@ pub(crate) fn secure_windows_path(path: &Path) -> SetupResultValue<()> {
                 name.as_mut_ptr(),
                 1,
                 DACL_SECURITY_INFORMATION
-                    | OWNER_SECURITY_INFORMATION
-                    | PROTECTED_DACL_SECURITY_INFORMATION,
-                owner,
+                    | PROTECTED_DACL_SECURITY_INFORMATION
+                    | if owner_is_current {
+                        0
+                    } else {
+                        OWNER_SECURITY_INFORMATION
+                    },
+                if owner_is_current {
+                    std::ptr::null_mut()
+                } else {
+                    owner
+                },
                 std::ptr::null_mut(),
                 dacl,
                 std::ptr::null_mut(),

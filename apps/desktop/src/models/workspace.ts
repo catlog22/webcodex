@@ -11,6 +11,9 @@ export interface WorkflowSession {
   overview: { attention: Attention; reported_progress?: { text: string; reported_at: number }; validation?: { state: string; unresolved_failure_count?: number; history_complete?: boolean } };
   activity?: SessionActivity[]; activity_truncated?: boolean;
 }
+export type ProjectSessionTarget = { contextKey: string; projectId: string };
+export type ActivityTarget = "system" | "sessions" | "attention" | ProjectSessionTarget;
+
 export interface WorkspaceProject {
   client_id?: string; agent_status?: string;
   id: string; name?: string; path?: string; connected: boolean;
@@ -84,7 +87,7 @@ export type WorkspaceTaskOperation =
   | { action: "update"; task_id: string; title: string; description: string; completion_summary: string; status: WorkspaceTaskStatus; expected_revision: number; expected_root_fingerprint: string };
 export type WorkspaceRequest =
   | { kind: "workspace_tasks"; request: { project: string; operation: WorkspaceTaskOperation } }
-  | { kind: "overview" | "projects" | "runner_details" | "browser_status" | "windows" }
+  | { kind: "overview" | "projects" | "runner_details" | "browser_status" | "chatgpt_check" | "windows" }
   | { kind: "sessions" | "extensions" | "project_git"; project: string }
   | { kind: "session"; project: string; session_id: string }
   | { kind: "window"; client_window_key: string }

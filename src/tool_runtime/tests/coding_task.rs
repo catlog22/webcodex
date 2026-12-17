@@ -151,7 +151,7 @@ fn coding_task_tools_are_registered_in_metadata() {
     let startup_variants = start_output["properties"]["output"]["oneOf"]
         .as_array()
         .expect("start output should expose detail-specific variants");
-    assert_eq!(startup_variants.len(), 3);
+    assert_eq!(startup_variants.len(), 2);
     let standard = startup_variants
         .iter()
         .find(|variant| variant["properties"]["detail"]["const"] == "standard")
@@ -259,112 +259,6 @@ async fn coding_workflow_test_seam_keeps_internal_diagnostic_modes_without_tool_
 }
 
 #[tokio::test]
-async fn coding_workflow_full_diagnostic_has_no_binding_projection() {
-    let tmp = tempfile::tempdir().unwrap();
-    init_git_repo(tmp.path());
-    commit_file(
-        tmp.path(),
-        "AGENTS.md",
-        "# Rules\n\nUse focused tests.\n",
-        "add instructions",
-    );
-    commit_file(tmp.path(), "README.md", "hello\n", "add readme");
-    let runtime = test_runtime();
-    let project =
-        register_runner_project_at_path(&runtime, "coding-start", "demo", tmp.path()).await;
-    let auth = auth_context(None, true);
-
-    let result = coding_workflow_serviced(
-        &runtime,
-        "coding-start",
-        json!({
-            "project": project,
-            "title": "implement deterministic aggregate",
-            "detail": "full"
-        }),
-        &auth,
-    )
-    .await;
-
-    assert!(result.success, "{:?}", result.error);
-    let session_id = result.output["session"]["session_id"].as_str().unwrap();
-    assert!(session_id.starts_with("wc_sess_"));
-    assert_eq!(
-        result.output["session"]["explicit_resume_required_for_continuation"],
-        true
-    );
-    assert!(
-        result.output["session"].get("current_binding").is_none(),
-        "removed binding state must not be projected"
-    );
-    for field in [
-        "session",
-        "runtime_status",
-        "authority",
-        "rules",
-        "git",
-        "semantic_navigation",
-        "recommended_flow",
-        "warnings",
-        "tool_manifest",
-    ] {
-        assert!(
-            result.output.get(field).is_some(),
-            "coding workflow diagnostic should include {field}"
-        );
-    }
-    assert_eq!(result.output["authority"]["mode"], "trusted_agent");
-    assert_eq!(result.output["authority"]["human_approval_required"], false);
-
-    let inspect = result.output["recommended_flow"]["inspect"]
-        .as_array()
-        .unwrap();
-    assert!(contains_string(inspect, "read_files"));
-    assert!(contains_string(inspect, "search_project_texts"));
-    assert!(contains_string(inspect, "review_changes"));
-    assert!(!contains_string(inspect, "read_workspace_changes"));
-    assert!(!contains_string(inspect, "read_file"));
-    assert!(!contains_string(inspect, "search_project_text"));
-    let edit = result.output["recommended_flow"]["edit"]
-        .as_array()
-        .unwrap();
-    assert!(contains_string(edit, "edit_project_files"));
-    for specialist in ["apply_patch", "apply_unified_diff", "write_project_file"] {
-        assert!(!contains_string(edit, specialist), "{specialist}");
-    }
-    assert!(!contains_string(edit, "replace_line_range"));
-    assert!(!contains_string(edit, "insert_at_line"));
-    assert!(!contains_string(edit, "delete_line_range"));
-
-    assert_eq!(result.output["rules"]["present"], true);
-    assert_eq!(result.output["rules"]["sources"][0]["path"], "AGENTS.md");
-    let manifest = &result.output["tool_manifest"];
-    assert_eq!(manifest["schema_version"], 1);
-    assert_eq!(manifest["intent"], Value::Null);
-    assert_eq!(manifest["filtered"], false);
-    assert_eq!(manifest["categories_requested"], Value::Null);
-    assert_eq!(manifest["limit"], Value::Null);
-    assert_eq!(manifest["truncated"], false);
-    assert!(manifest["count"].as_u64().unwrap() > 0);
-    let manifest_tools = manifest["tools"].as_array().unwrap();
-    assert!(manifest_tools
-        .iter()
-        .all(|tool| tool["name"] != "start_coding_task"));
-    let work_tool = manifest_tools
-        .iter()
-        .find(|tool| tool["name"] == "work_on_project")
-        .expect("canonical work_on_project manifest entry");
-    assert!(work_tool.get("accepted_flattened_args").is_none());
-    assert!(work_tool.get("inputSchema").is_none());
-    assert!(work_tool.get("outputSchema").is_none());
-    assert_eq!(result.output["git"]["clean"], true);
-    assert!(!result.output["git"]["recent_commits"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-}
-
-#[tokio::test]
 async fn coding_workflow_standard_omits_compact_tool_manifest() {
     let tmp = tempfile::tempdir().unwrap();
     init_git_repo(tmp.path());
@@ -397,7 +291,10 @@ async fn coding_workflow_minimal_brief_is_bounded_and_path_safe() {
     init_git_repo(tmp.path());
     let runtime = test_runtime();
     let policy = RunnerPolicySummary {
-        allowed_roots: vec![PathBuf::from("/tmp/startup-full-allowed-root")],
+        file_access: crate::runner_protocol::RunnerFileAccessPolicy {
+            allow_cwd_anywhere: false,
+            allowed_roots: vec![PathBuf::from("/tmp/startup-full-allowed-root")],
+        },
         ..Default::default()
     };
     register_agent_with_shell_profiles(
@@ -462,7 +359,10 @@ async fn coding_workflow_standard_returns_model_facing_brief_without_diagnostics
     init_git_repo(tmp.path());
     let runtime = test_runtime();
     let policy = RunnerPolicySummary {
-        allowed_roots: vec![PathBuf::from("/tmp/compact-allowed-root-never-emit")],
+        file_access: crate::runner_protocol::RunnerFileAccessPolicy {
+            allow_cwd_anywhere: false,
+            allowed_roots: vec![PathBuf::from("/tmp/compact-allowed-root-never-emit")],
+        },
         ..Default::default()
     };
     register_agent_with_shell_profiles(
@@ -542,7 +442,7 @@ async fn coding_workflow_standard_returns_model_facing_brief_without_diagnostics
 }
 
 #[tokio::test]
-async fn coding_workflow_full_startup_verdict_accepts_clean_workspace() {
+async fn coding_workflow_startup_verdict_accepts_clean_workspace() {
     let tmp = tempfile::tempdir().unwrap();
     init_git_repo(tmp.path());
     commit_file(tmp.path(), "README.md", "hello\n", "add readme");
@@ -554,21 +454,17 @@ async fn coding_workflow_full_startup_verdict_accepts_clean_workspace() {
     let result = coding_workflow_serviced(
         &runtime,
         "coding-start-verdict",
-        json!({ "project": project, "detail": "full" }),
+        json!({ "project": project, "detail": "standard" }),
         &auth,
     )
     .await;
 
     assert!(result.success, "{:?}", result.error);
     let verdict = &result.output["startup_verdict"];
-    assert_startup_verdict_shape(verdict);
+    assert_status_string(verdict);
+    assert!(verdict["suggested_next_actions"].is_array());
     assert_eq!(verdict["status"], "pass");
     assert_eq!(verdict["blocking"], false);
-    assert_check_status(verdict, "get_runtime_status", "pass");
-    assert_check_status(verdict, "workspace", "pass");
-    assert_check_status(verdict, "jobs", "pass");
-    assert_check_status(verdict, "agent", "pass");
-    assert_check_status(verdict, "read_tool_manifest", "pass");
     assert_compact_verdict_safe(verdict, "startup clean verdict");
 }
 
@@ -927,7 +823,7 @@ async fn coding_workflow_untracked_only_is_nonblocking_warning() {
 }
 
 #[tokio::test]
-async fn coding_workflow_tracked_modified_is_nonblocking_and_allows_continued_edit() {
+async fn coding_workflow_tracked_modified_is_nonblocking_and_preserves_worktree() {
     let tmp = tempfile::tempdir().unwrap();
     init_git_repo(tmp.path());
     fs::create_dir_all(tmp.path().join("src")).unwrap();
@@ -957,63 +853,8 @@ async fn coding_workflow_tracked_modified_is_nonblocking_and_allows_continued_ed
     assert!(worktree.contains("user-wip"));
     assert!(!worktree.contains("head"));
 
-    let (updated, out) = crate::tool_runtime::files::apply_text_edits_to_string(
-        &worktree,
-        "src/example.rs",
-        &[crate::tool_runtime::tool_inputs::ApplyTextEditInput {
-            kind: crate::tool_runtime::tool_inputs::ApplyTextEditKind::ReplaceExact,
-            old_text: Some("    println!(\"user-wip\");".to_string()),
-            new_text: Some("    println!(\"user-wip-plus-agent\");".to_string()),
-            anchor_text: None,
-            occurrence: None,
-            expected_match_count: None,
-            line_scope: None,
-        }],
-        None,
-        false,
-    )
-    .expect("continued edit on already-modified worktree content must succeed");
-    assert_eq!(out["changed"], true);
-    assert!(updated.contains("user-wip-plus-agent"));
-    assert!(
-        updated.contains("fn main()"),
-        "must preserve surrounding worktree content: {updated}"
-    );
-    assert!(
-        !updated.contains("head"),
-        "must not revert to HEAD content: {updated}"
-    );
-
-    // Applying against HEAD-only content with the same worktree old_text fails,
-    // proving the tool is not using HEAD as the silent baseline.
-    let head_content = "fn main() {\n    println!(\"head\");\n}\n";
-    let head_err = crate::tool_runtime::files::apply_text_edits_to_string(
-        head_content,
-        "src/example.rs",
-        &[crate::tool_runtime::tool_inputs::ApplyTextEditInput {
-            kind: crate::tool_runtime::tool_inputs::ApplyTextEditKind::ReplaceExact,
-            old_text: Some("    println!(\"user-wip\");".to_string()),
-            new_text: Some("    println!(\"user-wip-plus-agent\");".to_string()),
-            anchor_text: None,
-            occurrence: None,
-            expected_match_count: None,
-            line_scope: None,
-        }],
-        None,
-        false,
-    )
-    .unwrap_err();
-    assert!(
-        head_err.contains("match text was not found") || head_err.contains("Rejected before write"),
-        "HEAD baseline should not satisfy worktree old_text: {head_err}"
-    );
-
-    // Persist continued edit and confirm disk still differs from a clean checkout.
-    fs::write(tmp.path().join("src/example.rs"), &updated).unwrap();
-    assert_eq!(
-        fs::read_to_string(tmp.path().join("src/example.rs")).unwrap(),
-        updated
-    );
+    // Continued edits are covered through the production Runner file handler by
+    // file_apply_text_edits_uses_dirty_worktree_instead_of_git_head.
 }
 
 #[tokio::test]
@@ -1520,6 +1361,224 @@ async fn finish_coding_task_emits_one_parser_ready_changes_presentation_in_full_
     .await;
     assert!(reverted.success, "{:?}", reverted.error);
     assert!(reverted.output.get("presentation").is_none());
+}
+
+#[tokio::test]
+async fn quality_policy_blocks_finish_even_when_validation_summary_is_omitted() {
+    let tmp = tempfile::tempdir().unwrap();
+    init_git_repo(tmp.path());
+    commit_file(tmp.path(), "README.md", "base\n", "base");
+    let client = "coding-finish-quality";
+    let canonical = format!("agent:{client}:demo");
+    let root = format!("wc_projroot_{}", "a".repeat(64));
+    let policies = crate::project_quality_policy::ProjectQualityPolicies::from_json(
+        &serde_json::to_vec(&json!({"projects":[{
+            "project":canonical,"expected_root_fingerprint":root,
+            "adapter":"rust","required":{"check":true}
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let runtime = test_runtime().with_project_quality_policies(policies);
+    let auth = auth_context(None, true);
+    let project =
+        register_runner_project_at_path_with_auth(&runtime, client, "demo", tmp.path(), &auth)
+            .await;
+    assert_eq!(project, canonical);
+    let mut row =
+        named_registered_project(client, "demo", "demo", &tmp.path().to_string_lossy(), 1);
+    row.root_fingerprint = Some(root);
+    crate::test_support::apply_project_inventory_snapshot(
+        &runtime.runner_registry,
+        client,
+        "inst",
+        vec![row],
+    )
+    .await;
+    let start =
+        work_on_project_serviced(&runtime, client, &project, "quality closeout", &auth).await;
+    assert!(start.success, "{:?}", start.error);
+    let session_id = start.output["session_id"].as_str().unwrap().to_string();
+    for summary_only in [false, true] {
+        let task = tokio::spawn({
+            let runtime = runtime.clone();
+            let project = project.clone();
+            let session_id = session_id.clone();
+            let auth = auth.clone();
+            async move {
+                runtime
+                    .dispatch_with_auth(
+                        ToolCall::FinishCodingTask {
+                            outputs: vec![],
+                            project,
+                            session_id,
+                            summary_only,
+                            include_diff: Some(false),
+                            include_workspace: None,
+                            include_hygiene: Some(true),
+                            include_handoff: Some(false),
+                            include_validation_summary: Some(false),
+                        },
+                        Some(&auth),
+                    )
+                    .await
+            }
+        });
+        service_agent_task_until_finished(&runtime, client, &task, "quality gate").await;
+        let result = task.await.unwrap();
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(
+            result.output["task_outcome"]["blocking"], true,
+            "{}",
+            result.output
+        );
+        assert!(
+            result.output["task_outcome"]["blocking_reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("required_validation_missing")),
+            "{}",
+            result.output
+        );
+    }
+}
+
+#[tokio::test]
+async fn quality_policy_long_attempt_finishes_with_required_evidence() {
+    use crate::tool_runtime::kernel::*;
+    use crate::tool_runtime::tool_audit::session_log_arguments_for_tool_request;
+
+    use webcodex_core::validation_source::ValidationSourceState;
+    let tmp = tempfile::tempdir().unwrap();
+    init_git_repo(tmp.path());
+    commit_file(tmp.path(), "README.md", "base\n", "base");
+    let client = "coding-finish-quality-long";
+    let canonical = format!("agent:{client}:demo");
+    let root = format!("wc_projroot_{}", "a".repeat(64));
+    let policies = crate::project_quality_policy::ProjectQualityPolicies::from_json(
+        &serde_json::to_vec(&json!({"projects":[{
+            "project":canonical,"expected_root_fingerprint":root,
+            "adapter":"rust","required":{"check":true,"test":{"min_tests":2}}
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let runtime = test_runtime().with_project_quality_policies(policies);
+    let auth = auth_context(None, true);
+    let project =
+        register_runner_project_at_path_with_auth(&runtime, client, "demo", tmp.path(), &auth)
+            .await;
+    assert_eq!(project, canonical);
+    let mut row =
+        named_registered_project(client, "demo", "demo", &tmp.path().to_string_lossy(), 1);
+    row.root_fingerprint = Some(root);
+    crate::test_support::apply_project_inventory_snapshot(
+        &runtime.runner_registry,
+        client,
+        "inst",
+        vec![row],
+    )
+    .await;
+    let start =
+        work_on_project_serviced(&runtime, client, &project, "long quality closeout", &auth).await;
+    assert!(start.success, "{:?}", start.error);
+    let session_id = start.output["session_id"].as_str().unwrap().to_string();
+    for _ in 0..110 {
+        record_coding_task_tool_event(
+            &runtime,
+            &session_id,
+            "read_files",
+            json!({"project":project}),
+            true,
+            json!({}),
+        );
+    }
+    let display = runtime.sessions.summary(&session_id, Some(200)).unwrap();
+    assert!(display.events_truncated);
+    assert!(!webcodex_workflow_session::current_attempt_event_view(&display).complete);
+    let fence = runtime.validation_sources.capture(&project).unwrap();
+    for action in ["check", "test"] {
+        let input = session_log_arguments_for_tool_request(
+            "project_validate",
+            &json!({"project":project,"cwd":".","action":action,"adapter":"rust"}),
+        );
+        record_coding_task_tool_event(
+            &runtime,
+            &session_id,
+            "project_validate",
+            input,
+            true,
+            json!({"exit_code":0,"execution_state":"completed","cwd":".","backend":"rust",
+                "action":action,"adapter":if action=="check" {"cargo_check"} else {"cargo_test"},
+                "validation_target_id": if action=="check" {"target:0123456789abcdef01234567"} else {"target:abcdef0123456789abcdef01"},
+                "stdout_tail":"","stderr_tail":"","tests_detected":true,"tests_run_count":2,
+                "tests_passed":2,"tests_failed":0,"zero_tests_run":false,
+                "source_state":ValidationSourceState::observe(Some(&fence),Some(&fence))}),
+        );
+    }
+    for summary_only in [false, true] {
+        let task = tokio::spawn({
+            let runtime = runtime.clone();
+            let project = project.clone();
+            let session_id = session_id.clone();
+            let auth = auth.clone();
+            async move {
+                let outcome = runtime.call_tool_with_invocation_metadata(
+                    ToolCallRequest {
+                        tool_name: "finish_coding_task".into(),
+                        arguments: json!({"project":project,"session_id":session_id,"summary_only":summary_only,
+                            "include_diff":false,"include_workspace":true,"include_hygiene":true,
+                            "include_handoff":false,"include_validation_summary":false}),
+                    },
+                    ToolCallContext {
+                        transport: ToolTransport::Mcp, session_id:None, auth:Some(&auth), window:None,
+                        record_oauth_scope_denials:false, host_file_import_trust:HostFileImportTrust::Untrusted,
+                    },
+                    ToolInvocationMetadata {
+                        control: summary_only.then(|| serde_json::from_value(
+                            json!({"after_success":{"session_close":{"session_id":session_id}}})
+                        ).unwrap()),
+                        ..Default::default()
+                    },
+                    ToolProtocolCapabilities { control_sidecars:true, ..Default::default() },
+                ).await;
+                assert!(outcome.error_status.is_none(), "{:?}", outcome.error_status);
+                outcome.result.unwrap()
+            }
+        });
+        service_agent_task_until_finished(&runtime, client, &task, "long quality finish").await;
+        let result = task.await.unwrap();
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(
+            result.output["task_outcome"]["blocking"], false,
+            "{}",
+            result.output
+        );
+        assert!(
+            result.output["task_outcome"]["warning_reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("required_validation_source_unproven")),
+            "{}",
+            result.output
+        );
+        if summary_only {
+            assert_eq!(
+                result.output["control"]["after_success"]["success"], true,
+                "{}",
+                result.output
+            );
+        }
+        assert_eq!(
+            runtime
+                .sessions
+                .summary(&session_id, None)
+                .unwrap()
+                .lifecycle
+                .allows_mutation(),
+            !summary_only
+        );
+    }
 }
 
 #[tokio::test]
@@ -3657,41 +3716,6 @@ async fn finish_coding_task_treats_stop_requested_jobs_as_nonblocking() {
     assert!(!serialized.contains("stop-pending-secret-output"));
 }
 
-fn contains_string(values: &[Value], needle: &str) -> bool {
-    values.iter().any(|value| value.as_str() == Some(needle))
-}
-
-fn assert_check_status(verdict: &Value, name: &str, status: &str) {
-    let check = verdict["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|check| check["name"] == name)
-        .unwrap_or_else(|| panic!("missing startup check {name}: {verdict}"));
-    assert_eq!(check["status"], status);
-}
-
-fn assert_startup_verdict_shape(verdict: &Value) {
-    assert_status_string(verdict);
-    assert!(verdict["blocking"].is_boolean(), "blocking bool: {verdict}");
-    let checks = verdict["checks"].as_array().expect("startup checks array");
-    assert!(!checks.is_empty(), "startup checks should not be empty");
-    for check in checks {
-        assert!(
-            check["name"].is_string(),
-            "startup check name should be present: {check}"
-        );
-        assert_status_string(check);
-        if let Some(reason) = check.get("reason") {
-            assert!(reason.is_string(), "reason must be a string: {check}");
-        }
-    }
-    assert!(
-        verdict["suggested_next_actions"].is_array(),
-        "suggested_next_actions array: {verdict}"
-    );
-}
-
 fn assert_task_outcome_shape(task_outcome: &Value) {
     assert_status_string(task_outcome);
     assert!(
@@ -3927,60 +3951,6 @@ async fn session_handoff_summary_only_with_agent_limit(
     )
     .await;
     task.await.unwrap()
-}
-
-#[tokio::test]
-async fn coding_workflow_full_diagnostic_recommended_flow_projects_to_visible_manifest_tools() {
-    let tmp = tempfile::tempdir().unwrap();
-    init_git_repo(tmp.path());
-    let runtime = test_runtime();
-    let project =
-        register_runner_project_at_path(&runtime, "coding-flow-proj", "demo", tmp.path()).await;
-    let auth = auth_context(None, true);
-
-    let result = coding_workflow_serviced(
-        &runtime,
-        "coding-flow-proj",
-        json!({ "project": project, "detail": "full" }),
-        &auth,
-    )
-    .await;
-    assert!(result.success, "{:?}", result.error);
-
-    let manifest_tools: std::collections::BTreeSet<&str> = result.output["tool_manifest"]["tools"]
-        .as_array()
-        .expect("read_tool_manifest.tools")
-        .iter()
-        .filter_map(|tool| tool["name"].as_str())
-        .collect();
-    assert!(
-        manifest_tools.contains("finish_coding_task"),
-        "coding startup should keep finish_coding_task visible"
-    );
-
-    let flow = &result.output["recommended_flow"];
-    for group in ["inspect", "edit", "validate", "review", "handoff"] {
-        assert!(
-            flow.get(group).and_then(Value::as_array).is_some(),
-            "recommended_flow must keep group key {group}"
-        );
-    }
-
-    for group in ["inspect", "edit", "validate", "review", "handoff"] {
-        for tool in flow[group].as_array().unwrap() {
-            let tool = tool.as_str().unwrap();
-            assert!(
-                manifest_tools.contains(tool),
-                "recommended_flow.{group} references invisible tool {tool}; visible={manifest_tools:?}"
-            );
-        }
-    }
-
-    let handoff = flow["handoff"].as_array().unwrap();
-    assert!(
-        handoff.iter().any(|tool| tool == "finish_coding_task"),
-        "handoff should retain finish_coding_task when visible: {handoff:?}"
-    );
 }
 
 #[tokio::test]

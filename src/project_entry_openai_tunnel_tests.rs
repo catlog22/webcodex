@@ -20,6 +20,69 @@ fn prepared_client(
 }
 
 #[test]
+fn durable_binding_change_reports_exact_cause_and_preserves_history() {
+    for (url, credential) in [
+        ("http://127.0.0.1:8081/mcp", "original-local-credential"),
+        ("http://127.0.0.1:8080/mcp", "replacement-local-credential"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (client, guard) = prepared_client(
+            &root,
+            "original-local-credential",
+            OpenAiTunnelRecovery::Durable,
+        )
+        .unwrap();
+        let marker = guard.path().to_owned();
+        drop(client);
+        guard.finish().unwrap();
+        assert!(!marker.exists());
+        let history: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect();
+        let prerequisites = OpenAiTunnelPrerequisites::bound(
+            "tunnel_0123456789abcdef0123456789abcdef".into(),
+            "fixture-control".into(),
+            ControlPlaneProxy::Direct,
+        )
+        .unwrap();
+        let error = OpenAiTunnel::prepare_client(
+            &prerequisites,
+            url,
+            credential,
+            &root,
+            OpenAiTunnelRecovery::Durable,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code, "tunnel_protected_history_binding_changed");
+        assert!(!error.retryable);
+        assert!(error.next_action.as_deref().unwrap().contains("new Tunnel"));
+        let encoded = serde_json::to_string(&error).unwrap();
+        for private in [url, credential, "fixture-control", &prerequisites.tunnel_id] {
+            assert!(!encoded.contains(private));
+        }
+        assert!(!marker.exists(), "rejected setup must not create an owner");
+        for (path, bytes) in history {
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+        let (client, guard) = prepared_client(
+            &root,
+            "original-local-credential",
+            OpenAiTunnelRecovery::Durable,
+        )
+        .unwrap();
+        drop(client);
+        guard.finish().unwrap();
+    }
+}
+
+#[test]
 fn temporary_share_restarts_cleanly_with_a_fresh_local_credential() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -172,6 +235,15 @@ fn automatic_recovery_never_treats_the_live_host_or_zero_pid_as_absent() {
     assert!(!owner_absent(&identity));
     identity.owner_pid = std::process::id();
     assert!(!owner_absent(&identity));
+    #[cfg(target_os = "macos")]
+    {
+        let started = identity.owner_started.take().expect("Darwin birth time");
+        assert!(!owner_absent(&identity), "legacy marker without birth time");
+        identity.owner_started = Some(started - 1);
+        assert!(owner_absent(&identity), "reused PID");
+        identity.owner_pid = u32::MAX;
+        assert!(!owner_absent(&identity), "invalid PID");
+    }
     #[cfg(windows)]
     {
         let started = identity
@@ -398,4 +470,35 @@ async fn dropping_owner_retains_restart_marker() {
             .code,
         "tunnel_restart_uncertain"
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn durable_restart_archives_reused_pid_only_after_lock_release() {
+    use webcodex_openai_tunnel::run_fence::RunIdentity;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let start = || prepared_client(&root, "fixture-local", OpenAiTunnelRecovery::Durable);
+    let (client, guard) = start().unwrap();
+    let marker = guard.path().to_owned();
+    let read = || serde_json::from_slice::<RunIdentity>(&std::fs::read(&marker).unwrap()).unwrap();
+    let mut prior = read();
+    let birth = prior.owner_started.unwrap();
+    assert_eq!(Some(birth), current_owner_started());
+    drop(client);
+    drop(guard);
+    assert!(start().is_err(), "same live process still owns the marker");
+    prior.owner_started = Some(birth - 1);
+    let stale = serde_json::to_vec(&prior).unwrap();
+    std::fs::write(&marker, &stale).unwrap();
+    let (client, guard) = start().unwrap();
+    assert_ne!(read().run_id, prior.run_id);
+    assert_eq!(read().owner_started, Some(birth));
+    assert_eq!(
+        std::fs::read(marker.with_extension("active.recovered").join(prior.run_id)).unwrap(),
+        stale
+    );
+    assert!(start().is_err(), "another owner cannot acquire the lock");
+    drop(client);
+    guard.finish().unwrap();
 }

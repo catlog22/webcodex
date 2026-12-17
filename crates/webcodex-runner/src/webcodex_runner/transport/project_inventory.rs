@@ -37,14 +37,25 @@ pub(super) enum InitialProjectInventory {
     Disabled,
 }
 
-pub(super) type ProjectScanReceiver =
-    tokio::sync::watch::Receiver<Option<std::sync::Arc<Vec<RunnerProjectSummary>>>>;
+/// One stage of the initial scan. The registration catalog is published first
+/// with unknown Git fields, then replaced once when Git enrichment completes.
+#[derive(Clone)]
+pub(super) struct ProjectScanPublication {
+    pub(super) projects: std::sync::Arc<Vec<RunnerProjectSummary>>,
+    pub(super) complete: bool,
+    /// Inventory generation the catalog was read under. A later Project
+    /// mutation makes it stale even if a stream has not consumed it yet.
+    pub(super) generation: u64,
+}
+
+pub(super) type ProjectScanReceiver = tokio::sync::watch::Receiver<Option<ProjectScanPublication>>;
 
 /// Shared across transport sessions so a mutation fences an in-flight scan even
 /// after its original stream disconnects.
 pub(super) struct InitialProjectScanState {
+    pub(super) legacy_root_identity: bool,
     pub(super) receiver: Option<ProjectScanReceiver>,
-    pub(super) invalidated: bool,
+    pub(super) generation: u64,
     pub(super) changed: tokio::sync::watch::Sender<()>,
 }
 
@@ -52,8 +63,9 @@ impl Default for InitialProjectScanState {
     fn default() -> Self {
         let (changed, _) = tokio::sync::watch::channel(());
         Self {
+            legacy_root_identity: false,
             receiver: None,
-            invalidated: false,
+            generation: 0,
             changed,
         }
     }
@@ -409,9 +421,8 @@ pub(super) fn handle_project_inventory_status(
 }
 
 pub(super) struct StreamingProjectInventoryCoordinator {
-    supported: bool,
+    pub(super) supported: bool,
     pub(super) sync: Option<ProjectInventorySync>,
-    project_cache: RunnerProjectCache,
     pub(super) retry_backoff: RetryBackoff,
     pub(super) retry_at: Option<tokio::time::Instant>,
 }
@@ -421,7 +432,6 @@ impl StreamingProjectInventoryCoordinator {
         Self {
             supported: sync.is_some(),
             sync,
-            project_cache: RunnerProjectCache::default(),
             retry_backoff: RetryBackoff::new(&PROJECT_INVENTORY_STAGING_RETRY_BACKOFF_STEPS),
             retry_at: None,
         }
@@ -455,7 +465,9 @@ impl StreamingProjectInventoryCoordinator {
         self.queue_pending(transport, out_tx);
     }
 
-    pub(super) fn refresh_from_current_projects(
+    /// A mutation during Git enrichment must not leave the older catalog
+    /// visible until the worker finishes, and needs no Git probe to correct it.
+    pub(super) fn refresh_from_project_metadata(
         &mut self,
         transport: StreamTransport,
         cfg: &RunnerConfig,
@@ -466,8 +478,17 @@ impl StreamingProjectInventoryCoordinator {
         if !self.supported {
             return;
         }
-        self.project_cache.invalidate();
-        let projects = runtime.project_summaries(&mut self.project_cache, cfg);
+        let projects = runtime.project_metadata_summaries(cfg);
+        self.replace_projects(projects, transport, out_tx, reason_code);
+    }
+
+    pub(super) fn replace_projects(
+        &mut self,
+        projects: Vec<RunnerProjectSummary>,
+        transport: StreamTransport,
+        out_tx: &tokio::sync::mpsc::Sender<RunnerEnvelope>,
+        reason_code: &str,
+    ) {
         let projects_count = projects.len();
         self.sync = Some(ProjectInventorySync::new(projects));
         self.retry_backoff.reset();
@@ -485,7 +506,6 @@ impl StreamingProjectInventoryCoordinator {
         &mut self,
         transport: StreamTransport,
         status: ShellProjectInventoryStatus,
-        cfg: &RunnerConfig,
         runtime: &RunnerRuntimeState,
         out_tx: &tokio::sync::mpsc::Sender<RunnerEnvelope>,
     ) {
@@ -501,13 +521,12 @@ impl StreamingProjectInventoryCoordinator {
             ProjectInventoryStatusAction::RetryExactAfter(delay) => {
                 self.retry_at = Some(tokio::time::Instant::now() + delay);
             }
-            ProjectInventoryStatusAction::FreshResnapshot => self.refresh_from_current_projects(
-                transport,
-                cfg,
-                runtime,
-                out_tx,
-                "project_inventory_server_invalidated_snapshot",
-            ),
+            ProjectInventoryStatusAction::FreshResnapshot => {
+                self.retry_at = None;
+                if self.supported {
+                    runtime.invalidate_project_inventory();
+                }
+            }
         }
     }
 }

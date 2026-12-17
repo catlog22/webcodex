@@ -18,7 +18,7 @@ use tokio::{
 use webcodex_environment::{
     embedded_tunnel_profiles, write_embedded_tunnel_observation, EmbeddedTunnelProfile, TunnelState,
 };
-use webcodex_openai_tunnel::ControlPlaneProxy;
+use webcodex_openai_tunnel::{ControlPlaneProxy, StartupPollFailure};
 
 /// Only safe observations; no Tunnel IDs, proxy URLs, tokens, payloads or headers.
 #[derive(Clone, Debug, Serialize)]
@@ -30,6 +30,8 @@ pub(crate) struct ProfileStatus {
     local_mcp_ready: bool,
     shutdown_outcome: Option<&'static str>,
     diagnostic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    startup_poll_failure: Option<StartupPollFailure>,
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TunnelStatus(Arc<Mutex<Vec<ProfileStatus>>>);
@@ -90,6 +92,7 @@ impl TunnelSupervisor {
                     local_mcp_ready: false,
                     shutdown_outcome: None,
                     diagnostic: None,
+                    startup_poll_failure: None,
                 })
                 .collect(),
         )));
@@ -245,7 +248,7 @@ async fn run_profile(
         tokio::select! {
             biased;
             _ = stopped(&mut stop) => break None,
-            result = tunnel.wait_for_exit() => break Some(result.err().map(|error| error.code).unwrap_or_else(|| "tunnel_unexpected_exit".into())),
+            result = tunnel.wait_for_exit() => break Some(result.err().map(|error| error.code.to_owned()).unwrap_or_else(|| "tunnel_unexpected_exit".into())),
             _ = tokio::time::sleep_until(deadline), if !reached_ready => break Some("tunnel_startup_timeout".into()),
             _ = tick.tick() => {
                 let local = tokio::select! {
@@ -254,16 +257,14 @@ async fn run_profile(
                     ready = probe_local_mcp(&probe, &mcp_url, profile.local_token.expose()) => ready,
                 };
                 let ready = health.is_ready();
+                let failure = if reached_ready || ready { None } else { health.startup_poll_failure() };
                 reached_ready |= ready && local;
                 status.update(index, |state| {
                     state.state = if reached_ready { TunnelState::Running } else { TunnelState::Starting };
                     state.tunnel_ready = ready; state.local_mcp_ready = local;
+                    state.startup_poll_failure = failure;
                 });
-                if persist_status(&profile, &status, index)
-                .is_err()
-                {
-                    break Some("tunnel_health_unavailable".into());
-                }
+                persist_heartbeat(&profile, &status, index);
             }
         }
     };
@@ -273,7 +274,10 @@ async fn run_profile(
     });
     let _ = persist_status(&profile, &status, index);
     let clean = tunnel.stop_with_outcome().await.is_ok();
+    // The last poll can finish between the final heartbeat and shutdown.
+    let failure = health.startup_poll_failure();
     status.update(index, |state| {
+        state.startup_poll_failure = failure;
         state.state = if clean && outcome.is_none() {
             TunnelState::Stopped
         } else {
@@ -294,6 +298,33 @@ fn persist_status(
     index: usize,
 ) -> webcodex_environment::SetupResultValue<()> {
     let state = &status.snapshot()[index];
+    write_status(profile, state)
+}
+
+/// A saved heartbeat is an observation, not the owned task's execution state.
+/// Retry publication at the next normal tick without restarting or replaying work.
+/// Readers still reject stale observations using the existing freshness bound.
+fn persist_heartbeat(profile: &EmbeddedTunnelProfile, status: &TunnelStatus, index: usize) {
+    let mut state = status.snapshot()[index].clone();
+    let was_unavailable = state.diagnostic.as_deref() == Some("tunnel_health_unavailable");
+    state.diagnostic = None;
+    let unavailable = write_status(profile, &state).is_err();
+    status.update(index, |state| {
+        state.diagnostic = unavailable.then(|| "tunnel_health_unavailable".into());
+    });
+    // Log transitions, not every failed tick. Never include filesystem errors or
+    // private profile bindings in diagnostics.
+    if unavailable && !was_unavailable {
+        tracing::warn!(profile = %profile.profile_id, "Tunnel heartbeat unavailable; retrying at the next health tick");
+    } else if !unavailable && was_unavailable {
+        tracing::info!(profile = %profile.profile_id, "Tunnel heartbeat publication recovered");
+    }
+}
+
+fn write_status(
+    profile: &EmbeddedTunnelProfile,
+    state: &ProfileStatus,
+) -> webcodex_environment::SetupResultValue<()> {
     write_embedded_tunnel_observation(
         &profile.readiness_path,
         profile.runtime_revision,
@@ -303,3 +334,6 @@ fn persist_status(
         state.diagnostic.as_deref(),
     )
 }
+
+#[cfg(test)]
+mod tests;

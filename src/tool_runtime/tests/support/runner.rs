@@ -834,6 +834,7 @@ pub(in crate::tool_runtime::tests) fn registered_project(
     path: &str,
 ) -> RunnerProjectSummary {
     RunnerProjectSummary {
+        deferred_root_path: None,
         id: id.to_string(),
         name: Some(id.to_string()),
         path: path.to_string(),
@@ -845,6 +846,7 @@ pub(in crate::tool_runtime::tests) fn registered_project(
         disabled: false,
         revision: None,
         root_fingerprint: None,
+        registration_incarnation: Some(uuid::Uuid::new_v4().to_string()),
         lineage: None,
         git_branch: None,
         git_head: None,
@@ -863,6 +865,7 @@ pub(in crate::tool_runtime::tests) fn named_registered_project(
 ) -> RunnerProjectSummary {
     let _ = client_id;
     RunnerProjectSummary {
+        deferred_root_path: None,
         id: id.to_string(),
         name: Some(name.to_string()),
         path: path.to_string(),
@@ -874,6 +877,7 @@ pub(in crate::tool_runtime::tests) fn named_registered_project(
         disabled: false,
         revision: None,
         root_fingerprint: None,
+        registration_incarnation: Some(uuid::Uuid::new_v4().to_string()),
         lineage: None,
         git_branch: None,
         git_head: None,

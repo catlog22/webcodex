@@ -106,6 +106,26 @@ existing per-profile service for standalone. Readiness files keep the existing
 freshness contract. Transport readiness is not evidence of a successful client
 operation, and process liveness is not either readiness bit.
 
+Full runtime status (`get_runtime_status` with `compact=false`) may include
+`tunnels[].startup_poll_failure` until the first successful poll. It records
+only the last failed attempt (one-based), its cause (e.g. `connection_refused`
+or `http` with numeric status), and `retry_delay_ms` when retryable. The delay
+is the greater of jittered backoff and capped Retry-After;
+it is neither a countdown nor a guarantee that a retry ran. A cancelled poll
+does not count. The final sample survives startup timeout in memory, never in
+the readiness file. No URL, error text, header or payload is retained. These
+observations do not control readiness, admission or restart decisions.
+
+The initial status write must succeed before a profile launches. Once its Tunnel
+task is owned, a heartbeat publication error (including a concurrent reader's
+shared file lock) does not end or restart that task. Runtime status keeps the live
+readiness bits and reports `tunnel_health_unavailable` until publication succeeds
+at a later normal two-second health tick. Only failure/recovery transitions are
+logged. A missed write does not refresh the saved observation: readers still
+reject it after seven seconds. The writer retains the precreated file, its private
+ACL and its nonblocking lock; it never replaces the file or bypasses validation.
+Task failure, startup deadlines, shutdown and restart-fence semantics are unchanged.
+
 Server termination runs these phases in order:
 
 1. Stop new Tunnel polling/admission.

@@ -15,7 +15,7 @@ mod project_addition;
 
 const HTTP_LIMIT: usize = 1024 * 1024;
 use webcodex_core::authority::{
-    profiles::LOCAL_USER as USER_SCOPES, AGENT_SCOPES as RUNNER_SCOPES,
+    profiles::LOCAL_USER as USER_SCOPES, validate_username, AGENT_SCOPES as RUNNER_SCOPES,
 };
 
 /// The production adapter. Neither frontend supplies its own deployment backend.
@@ -64,7 +64,8 @@ fn project_requires_authority(config: &toml::Value, path: &Path) -> SetupResultV
         .unwrap_or(false);
     let effective = webcodex_runner_config::effective_allowed_roots(&roots, allow_cwd_anywhere)
         .map_err(|_| diagnostic("runner_policy", "Runner allowed roots are invalid"))?;
-    let canonical = webcodex_runner_config::paths::canonicalize_usable_allowed_roots(&effective);
+    let canonical =
+        webcodex_runner_config::paths::canonicalize_usable_allowed_roots(&effective, path);
     Ok(webcodex_runner_config::paths::validate_project_path_policy(
         path,
         &canonical,
@@ -404,29 +405,11 @@ impl NativeEnvironment {
         })?;
         let prefix = format!("agent:{client_id}:");
         let id = project_id.strip_prefix(&prefix).unwrap_or(project_id);
-        let mut pending: ProjectRemoval =
-            if let Some(pending) = store.read_json("remove-project.json")? {
-                pending
-            } else {
-                let project = record
-                    .projects
-                    .iter()
-                    .find(|project| project.id == id)
-                    .cloned()
-                    .ok_or_else(|| {
-                        diagnostic(
-                            "local_project_required",
-                            "Only a registered project of this local Runner can be removed",
-                        )
-                    })?;
-                ProjectRemoval {
-                    project,
-                    revision: None,
-                    dispatched: false,
-                    confirmed: false,
-                }
-            };
-        if pending.project.id != id {
+        let saved: Option<ProjectRemoval> = store.read_json("remove-project.json")?;
+        if saved
+            .as_ref()
+            .is_some_and(|pending| pending.project.id != id)
+        {
             return Err(diagnostic(
                 "project_operation_conflict",
                 "Another project removal is unfinished",
@@ -438,7 +421,6 @@ impl NativeEnvironment {
                 "The saved project identity is invalid",
             ));
         }
-        store.write_json("remove-project.json", &pending)?;
         let token = read_secret(&store.root().join("webcodex-user-token"))?;
         let selector = format!("{prefix}{id}");
         let inventory = self
@@ -461,6 +443,41 @@ impl NativeEnvironment {
         let visible = projects
             .iter()
             .find(|project| project.get("id").and_then(Value::as_str) == Some(selector.as_str()));
+        let mut pending = match saved {
+            Some(pending) => pending,
+            None => {
+                // Desktop can select an exact live registration created outside
+                // Environment setup. Require its observed revision before dispatch.
+                let project = record
+                    .projects
+                    .iter()
+                    .find(|p| p.id == id)
+                    .cloned()
+                    .or_else(|| {
+                        let row = visible?;
+                        if project_id != selector || expected_revision.is_none() {
+                            return None;
+                        }
+                        let path = PathBuf::from(row.get("path")?.as_str()?);
+                        path.is_absolute().then(|| ProjectRecord {
+                            id: id.to_owned(),
+                            path,
+                        })
+                    })
+                    .ok_or_else(|| {
+                        diagnostic(
+                            "local_project_required",
+                            "Only a registered project of this local Runner can be removed",
+                        )
+                    })?;
+                ProjectRemoval {
+                    project,
+                    revision: None,
+                    dispatched: false,
+                    confirmed: false,
+                }
+            }
+        };
         if !pending.confirmed && pending.dispatched {
             let observation = self.observe(store, &record).await?;
             if visible.is_none()
@@ -503,21 +520,43 @@ impl NativeEnvironment {
                     .or_else(|| response.pointer("/output/error_code"))
                     .or_else(|| response.pointer("/output/error_kind"))
                     .and_then(Value::as_str);
-                if matches!(
-                    code,
-                    Some(
-                        "active_jobs_conflict"
-                            | "agent_unavailable"
-                            | "unsupported_runner_version"
-                            | "revision_conflict"
-                            | "project_not_found"
-                            | "invalid_request"
+                if code == Some("project_projection_reconcile_required")
+                    && response.pointer("/output/project").and_then(Value::as_str)
+                        == Some(selector.as_str())
+                    && matches!(
+                        response
+                            .pointer("/output/authoritative_outcome")
+                            .and_then(Value::as_str),
+                        Some("unregistered" | "already_unregistered")
                     )
-                ) {
-                    pending.dispatched = false;
-                    store.write_json("remove-project.json", &pending)?;
+                {
+                    return Err(diagnostic(
+                        "project_projection_reconcile_required",
+                        "Runner confirmed removal but Server inventory is pending",
+                    ));
                 }
-                return Err(diagnostic("project_remove_rejected", "Server did not confirm removal; inspect active tasks and the project revision before retrying"));
+                if let Some(
+                    code @ ("active_jobs_conflict"
+                    | "agent_unavailable"
+                    | "unsupported_runner_version"
+                    | "revision_conflict"
+                    | "project_not_found"
+                    | "invalid_request"),
+                ) = code
+                {
+                    // The authoritative gate rejected this operation before any effect.
+                    std::fs::remove_file(store.root().join("remove-project.json"))
+                        .map_err(|_| SetupDiagnostic::io())?;
+                    return Err(SetupDiagnostic::new(
+                        code,
+                        "Server rejected project removal",
+                        "Refresh the project revision and inspect active jobs before trying again",
+                    ));
+                }
+                return Err(diagnostic(
+                    "project_reconcile_required",
+                    "Server did not confirm removal; reconcile this exact project before retrying",
+                ));
             }
             let output = tool_output(&response)?;
             if output.get("project").and_then(Value::as_str) != Some(selector.as_str())
@@ -537,10 +576,10 @@ impl NativeEnvironment {
         let mut removed: Vec<ProjectRecord> = store
             .read_json("removed-projects.json")?
             .unwrap_or_default();
-        if !removed.contains(&pending.project) {
+        if record.projects.contains(&pending.project) && !removed.contains(&pending.project) {
             removed.push(pending.project.clone());
+            store.write_json("removed-projects.json", &removed)?;
         }
-        store.write_json("removed-projects.json", &removed)?;
         record.projects.retain(|project| project.id != id);
         if let Some(mut journal) = store.load_journal()? {
             journal.environment = record.clone();
@@ -594,6 +633,36 @@ impl NativeEnvironment {
     }
 
     pub async fn status(&mut self, store: &EnvironmentStore) -> SetupResultValue<SetupResult> {
+        self.status_and_owners(store)
+            .await
+            .map(|(status, _)| status)
+    }
+
+    /// One fresh Desktop refresh, sharing the sampled owners with Connections.
+    pub async fn status_with_tunnels(
+        &mut self,
+        store: &EnvironmentStore,
+    ) -> SetupResultValue<(SetupResult, SetupResultValue<crate::ObservedTunnelProfiles>)> {
+        let (status, owners) = self.status_and_owners(store).await?;
+        let store = store.clone();
+        let record = status.environment.clone();
+        let profiles = tokio::task::spawn_blocking(move || {
+            crate::tunnel::observe_tunnel_profiles(&store, Some(&record), owners)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(diagnostic(
+                "local_observation_unavailable",
+                "Tunnel status could not be observed",
+            ))
+        });
+        Ok((status, profiles))
+    }
+
+    async fn status_and_owners(
+        &mut self,
+        store: &EnvironmentStore,
+    ) -> SetupResultValue<(SetupResult, crate::local_status::ObservedOwners)> {
         let record = store
             .load_environment()?
             .or_else(|| {
@@ -609,21 +678,30 @@ impl NativeEnvironment {
         let record_copy = record.clone();
         let api_ready = observation.server_reachable && observation.authenticated;
         let runner_online = observation.runner_online;
-        match tokio::task::spawn_blocking(move || {
+        let owners = match tokio::task::spawn_blocking(move || {
             crate::local_status::collect(&store_copy, &record_copy, api_ready, runner_online)
         })
         .await
         {
-            Ok(local) => observation.local = Some(local),
-            Err(_) => observation.diagnostics.push(diagnostic(
-                "local_observation_unavailable",
-                "Native service status could not be observed",
-            )),
-        }
-        Ok(SetupResult {
-            environment: record,
-            observation,
-        })
+            Ok((local, owners)) => {
+                observation.local = Some(local);
+                owners
+            }
+            Err(_) => {
+                observation.diagnostics.push(diagnostic(
+                    "local_observation_unavailable",
+                    "Native service status could not be observed",
+                ));
+                Vec::new()
+            }
+        };
+        Ok((
+            SetupResult {
+                environment: record,
+                observation,
+            },
+            owners,
+        ))
     }
 
     /// Read-only diagnosis for the CLI and Desktop. Each local service is
@@ -735,12 +813,7 @@ impl NativeEnvironment {
                     }
                     if let Some(client_id) = &record.runner_client_id {
                         match self
-                            .post(
-                                &record.request.server_url,
-                                "/api/runtime-console/runner",
-                                Some(token.expose()),
-                                json!({"client_id": client_id, "project_limit": 200}),
-                            )
+                            .observe_runner(record, token.expose(), client_id, 200)
                             .await
                         {
                             Ok(runner) => {
@@ -799,6 +872,7 @@ impl NativeEnvironment {
         token: Option<&str>,
         body: Value,
     ) -> SetupResultValue<Value> {
+        let stage = route_stage(route);
         let mut request = self
             .client_for_server(server)
             .post(format!("{server}{route}"))
@@ -811,50 +885,95 @@ impl NativeEnvironment {
                 "server_unreachable",
                 "The Server request did not produce a verified response",
             )
+            .with_component("server")
+            .with_stage(stage)
         })?;
         let status = response.status();
         if !status.is_success() {
-            return Err(match status.as_u16() {
-                401 => diagnostic(
+            let status_code = status.as_u16();
+            let (code, message, recovery, component) = match status_code {
+                401 => (
                     "authentication_required",
                     "The user credential was not accepted",
+                    "Restore or repair the saved user credential, then retry",
+                    "auth",
                 ),
-                403 => diagnostic(
+                403 => (
                     "permission_denied",
                     "The authenticated user is not authorized for this operation",
+                    "Verify the account permissions on the Server before retrying",
+                    "auth",
                 ),
-                409 => diagnostic(
+                409 => (
                     "server_conflict",
                     "The Server reports an existing or conflicting resource",
+                    "Inspect the existing Server state before retrying",
+                    "server",
                 ),
-                _ => diagnostic("server_request_failed", "The Server rejected the operation"),
-            });
+                400 => (
+                    "server_request_failed",
+                    "The Server rejected the request parameters",
+                    "Check the setup inputs and account or project configuration for this stage, then retry",
+                    "server",
+                ),
+                503 => (
+                    "server_request_failed",
+                    "The Server is temporarily unavailable or still starting",
+                    "Wait a moment for the Server to finish starting, then check Server status",
+                    "server",
+                ),
+                500..=599 => (
+                    "server_request_failed",
+                    "The Server reported an internal failure",
+                    "Inspect Server diagnostics and Activity before retrying",
+                    "server",
+                ),
+                _ => (
+                    "server_request_failed",
+                    "The Server rejected the operation",
+                    "Inspect environment status and resume the saved setup after correcting the reported condition",
+                    "server",
+                ),
+            };
+            // Status is bounded protocol metadata. Never expose the response
+            // body, request URL, credentials or user-controlled error text.
+            let error =
+                SetupDiagnostic::new(code, &format!("{message} (HTTP {status_code})"), recovery)
+                    .with_component(component)
+                    .with_stage(stage)
+                    .with_http_status(status_code);
+            return Err(error);
         }
         if response
             .content_length()
             .is_some_and(|n| n > HTTP_LIMIT as u64)
         {
-            return Err(diagnostic(
-                "response_limit",
-                "The Server response exceeded its bound",
-            ));
+            return Err(
+                diagnostic("response_limit", "The Server response exceeded its bound")
+                    .with_component("server")
+                    .with_stage(stage),
+            );
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| diagnostic("response_uncertain", "The Server response was interrupted"))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
+            diagnostic("response_uncertain", "The Server response was interrupted")
+                .with_component("server")
+                .with_stage(stage)
+        })? {
             if bytes.len().saturating_add(chunk.len()) > HTTP_LIMIT {
-                return Err(diagnostic(
-                    "response_limit",
-                    "The Server response exceeded its bound",
-                ));
+                return Err(
+                    diagnostic("response_limit", "The Server response exceeded its bound")
+                        .with_component("server")
+                        .with_stage(stage),
+                );
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes)
-            .map_err(|_| diagnostic("response_invalid", "The Server response was invalid"))
+        serde_json::from_slice(&bytes).map_err(|_| {
+            diagnostic("response_invalid", "The Server response was invalid")
+                .with_component("server")
+                .with_stage(stage)
+        })
     }
 
     async fn authenticated(
@@ -869,12 +988,15 @@ impl NativeEnvironment {
             return Err(diagnostic(
                 "user_credential_required",
                 "Use a user API credential for the Runtime Console",
-            ));
+            )
+            .with_component("auth")
+            .with_stage("user_authentication"));
         }
+        // Keep the empty body accepted by older Servers that ignore the query.
         let overview = self
             .post(
                 &record.request.server_url,
-                "/api/runtime-console/overview",
+                "/api/runtime-console/overview?include_sessions=false",
                 Some(token),
                 json!({}),
             )
@@ -883,9 +1005,27 @@ impl NativeEnvironment {
             return Err(diagnostic(
                 "server_identity_contract",
                 "The address did not return a WebCodex Runtime Console",
-            ));
+            )
+            .with_component("server")
+            .with_stage("user_authentication"));
         }
         Ok(overview)
+    }
+
+    pub(crate) async fn observe_runner(
+        &self,
+        record: &EnvironmentRecord,
+        token: &str,
+        client_id: &str,
+        project_limit: usize,
+    ) -> SetupResultValue<Value> {
+        self.post(
+            &record.request.server_url,
+            "/api/runtime-console/runner?include_sessions=false",
+            Some(token),
+            json!({"client_id": client_id, "project_limit": project_limit}),
+        )
+        .await
     }
 
     async fn reachable(&self, record: &EnvironmentRecord) -> SetupResultValue<()> {
@@ -894,7 +1034,11 @@ impl NativeEnvironment {
             .get(format!("{}/runtime", record.request.server_url))
             .send()
             .await
-            .map_err(|_| diagnostic("server_unreachable", "The Server address is not reachable"))?;
+            .map_err(|_| {
+                diagnostic("server_unreachable", "The Server address is not reachable")
+                    .with_component("server")
+                    .with_stage("server_reachability")
+            })?;
         if response.status().is_success()
             && response
                 .headers()
@@ -907,7 +1051,10 @@ impl NativeEnvironment {
             Err(diagnostic(
                 "server_unreachable",
                 "The address did not return a healthy WebCodex Server",
-            ))
+            )
+            .with_component("server")
+            .with_stage("server_reachability")
+            .with_http_status(response.status().as_u16()))
         }
     }
 
@@ -924,7 +1071,9 @@ impl NativeEnvironment {
                 return Err(diagnostic(
                     "server_not_ready",
                     "Server startup did not become healthy before its deadline",
-                ));
+                )
+                .with_component("server")
+                .with_stage("server_reachability"));
             }
             tokio::time::sleep_until(
                 (tokio::time::Instant::now() + Duration::from_millis(250)).min(deadline),
@@ -955,6 +1104,14 @@ impl NativeEnvironment {
                 Err(error) => return Err(error),
             }
         }
+        validate_username(&username).map_err(|_| {
+            diagnostic(
+                "user_identity_conflict",
+                "The saved local username is invalid; resume the original setup to check recovery",
+            )
+            .with_component("auth")
+            .with_stage("user_create")
+        })?;
         match self
             .post(
                 &record.request.server_url,
@@ -972,10 +1129,15 @@ impl NativeEnvironment {
                 return Err(diagnostic(
                     "response_invalid",
                     "Server did not confirm the created user identity",
-                ))
+                )
+                .with_component("server")
+                .with_stage("user_create"))
             }
             Err(error) if error.code == "server_conflict" => {}
-            Err(error) => return Err(error),
+            Err(mut error) => {
+                error.message = format!("Local user creation failed: {}", error.message);
+                return Err(error.with_stage("user_create"));
+            }
         }
         if !path.exists() {
             atomic_private_write(&path, generate_token("wc_pat_").as_bytes())?;
@@ -1245,24 +1407,29 @@ impl EnvironmentBackend for NativeEnvironment {
         use Reconciliation::*;
         use SetupStep::*;
         match step {
-            Preflight | ServerReachability | Readiness => Ok(Missing),
+            Preflight => {
+                // Inspect the original failed journal before starting another
+                // step clears its diagnostic. The engine saves any correction
+                // before applying preflight or sending a provisioning request.
+                recover_uncreated_username(store, record)?;
+                Ok(Missing)
+            }
+            ServerReachability | Readiness => Ok(Missing),
             ServerConfiguration => {
                 let path = store.root().join("server/webcodex.env");
                 if !path.exists() {
                     return Ok(Missing);
                 }
-                let content = read_secret(&path)?;
-                let expected = match &record.request.mode {
-                    EnvironmentMode::Create { listen } => listen.as_str(),
-                    _ => return Ok(Unknown),
-                };
-                if env_value(content.expose(), "WEBCODEX_ADDR").as_deref() != Some(expected) {
+                if !record.request.local_server() {
+                    return Ok(Unknown);
+                }
+                bootstrap_token(store)?;
+                if !backfill_server_defaults(store, record)? {
                     return Err(diagnostic(
                         "server_binding_conflict",
                         "The existing Server configuration has another listen address",
                     ));
                 }
-                bootstrap_token(store)?;
                 Ok(Complete)
             }
             UserAuthentication => {
@@ -1338,7 +1505,11 @@ impl EnvironmentBackend for NativeEnvironment {
                                 "Saved project registration is invalid",
                             )
                         })?;
-                    if value.get("path").and_then(toml::Value::as_str) != project.to_str() {
+                    if !value
+                        .get("path")
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|recorded| same_project_path(recorded, project))
+                    {
                         return Err(diagnostic(
                             "project_conflict",
                             "The project identifier is registered to another directory",
@@ -1359,8 +1530,9 @@ impl EnvironmentBackend for NativeEnvironment {
                 } else {
                     Component::Runner
                 };
-                let status = ServiceManager::inspect(&service_spec(store, record, component)?)
-                    .map_err(service_error)?;
+                let status =
+                    ServiceManager::inspect_for_control(&service_spec(store, record, component)?)
+                        .map_err(service_error)?;
                 match status.ownership {
                     Ownership::Foreign => Err(diagnostic(
                         "service_owner_conflict",
@@ -1457,7 +1629,7 @@ impl EnvironmentBackend for NativeEnvironment {
                 if record.request.local_runner() && record.runner_client_id.is_none() {
                     record.runner_client_id = Some(format!(
                         "{}-{}",
-                        account_username(&record.request.account.name),
+                        account_client_id_prefix(&record.request.account.name),
                         &record.environment_id.replace('-', "")[..16]
                     ));
                 }
@@ -1509,7 +1681,13 @@ impl EnvironmentBackend for NativeEnvironment {
                         ))
                     }
                 };
-                let content = format!("WEBCODEX_ADDR={listen}\nWEBCODEX_DATA={}\nWEBCODEX_TOKEN={}\nWEBCODEX_SHARED_KEY_ENABLED=true\n", directory.join("data").display(), generate_token("wc_boot_"));
+                let mut content = format!("WEBCODEX_ADDR={listen}\nWEBCODEX_DATA={}\nWEBCODEX_TOKEN={}\nWEBCODEX_SHARED_KEY_ENABLED=true\n", directory.join("data").display(), generate_token("wc_boot_"));
+                if loopback_listen(listen) {
+                    content.push_str(
+                        &webcodex_core::server_environment::managed_loopback_file_import_setting(),
+                    );
+                    content.push('\n');
+                }
                 atomic_private_write(&directory.join("webcodex.env"), content.as_bytes())
             }
             ServerReachability => self.wait_reachable(record).await,
@@ -1560,6 +1738,11 @@ impl EnvironmentBackend for NativeEnvironment {
                 } else {
                     Component::Runner
                 };
+                if component == Component::Server
+                    && record.request.service_scope == service::ServiceScope::User
+                {
+                    crate::cloudflare_tunnel::prepare_user_ingress(store)?;
+                }
                 let credential = secrets
                     .service_password
                     .as_ref()
@@ -1597,7 +1780,8 @@ impl EnvironmentBackend for NativeEnvironment {
                         tokio::time::timeout_at(deadline, self.observe(store, record)).await;
                     if let Ok(Ok(observation)) = observed {
                         if observation.authenticated
-                            && observation.runner_online != Some(false)
+                            && (!record.request.local_runner()
+                                || observation.runner_online == Some(true))
                             && record
                                 .projects
                                 .iter()
@@ -1655,12 +1839,7 @@ impl EnvironmentBackend for NativeEnvironment {
         observation.authenticated = true;
         if let Some(client_id) = &record.runner_client_id {
             match self
-                .post(
-                    &record.request.server_url,
-                    "/api/runtime-console/runner",
-                    Some(token.expose()),
-                    json!({"client_id": client_id, "project_limit": 200}),
-                )
+                .observe_runner(record, token.expose(), client_id, 200)
                 .await
             {
                 Ok(value) => {
@@ -1859,6 +2038,23 @@ fn read_enrollment(
     Ok(result)
 }
 
+pub(crate) fn same_project_path(recorded: &str, expected: &Path) -> bool {
+    let candidate = Path::new(recorded);
+    if !candidate.is_absolute() {
+        return false;
+    }
+    if candidate == expected {
+        return true;
+    }
+    let Ok(recorded_canonical) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    let Ok(expected_canonical) = std::fs::canonicalize(expected) else {
+        return false;
+    };
+    recorded_canonical == expected_canonical
+}
+
 fn runner_config_matches(
     store: &EnvironmentStore,
     record: &mut EnvironmentRecord,
@@ -1873,8 +2069,13 @@ fn runner_config_matches(
             "Existing Runner configuration is invalid",
         )
     })?;
-    if value.get("server_url").and_then(toml::Value::as_str)
-        != Some(record.request.server_url.as_str())
+    let recorded_server = value
+        .get("server_url")
+        .and_then(toml::Value::as_str)
+        .and_then(|url| canonical_server_url(url).ok());
+    let expected_server = canonical_server_url(&record.request.server_url).ok();
+    if recorded_server.is_none()
+        || recorded_server != expected_server
         || value.get("client_id").and_then(toml::Value::as_str)
             != record.runner_client_id.as_deref()
     {
@@ -1963,7 +2164,7 @@ pub(crate) fn validate_existing_request(
             && saved.request.binaries == request.binaries
     }) {
         let spec = service_spec(store, &saved, Component::Server)?;
-        ServiceManager::inspect(&spec)
+        ServiceManager::inspect_for_control(&spec)
             .map_err(service_error)?
             .ownership
             == Ownership::Owned
@@ -2207,6 +2408,21 @@ pub fn service_spec(
     })
 }
 
+fn route_stage(route: &str) -> &'static str {
+    match route.split_once('?').map_or(route, |(path, _)| path) {
+        "/api/users/create" => "user_create",
+        "/api/tokens/register_hash" => "user_token_registration",
+        "/api/agent-tokens/register_hash" => "runner_token_registration",
+        "/api/runtime-console/overview" => "user_authentication",
+        "/api/runtime-console/runner" => "runner_observation",
+        "/api/runtime-console/projects" => "project_inventory",
+        "/api/pairing/enroll" => "runner_enrollment",
+        "/api/pairing/create" => "device_invitation",
+        "/api/tools/call" => "project_operation",
+        _ => "server_request",
+    }
+}
+
 fn diagnostic(code: &str, message: &str) -> SetupDiagnostic {
     SetupDiagnostic::new(code, message, "Inspect environment status and resume the saved setup after correcting the reported condition")
 }
@@ -2216,6 +2432,7 @@ pub(crate) fn service_error(error: service::ServiceError) -> SetupDiagnostic {
         &error.message,
         error.recovery_hint,
     )
+    .with_component("service")
 }
 fn response_string(value: &Value, key: &str) -> SetupResultValue<String> {
     value
@@ -2243,6 +2460,14 @@ fn generate_token(prefix: &str) -> String {
     )
 }
 fn account_username(name: &str) -> String {
+    account_client_id_prefix(name)
+        .to_ascii_lowercase()
+        .replace('.', "_")
+}
+
+// Runner IDs accept uppercase and dots. Preserve their existing generation,
+// also used to recognize usernames written by the published broken setup.
+fn account_client_id_prefix(name: &str) -> String {
     let value: String = name
         .rsplit(['\\', '/'])
         .next()
@@ -2256,6 +2481,65 @@ fn account_username(name: &str) -> String {
     } else {
         value
     }
+}
+
+fn recover_uncreated_username(
+    store: &EnvironmentStore,
+    record: &mut EnvironmentRecord,
+) -> SetupResultValue<()> {
+    let Some(username) = record.username.as_deref() else {
+        return Ok(());
+    };
+    if !record.request.local_server() || validate_username(username).is_ok() {
+        return Ok(());
+    }
+    let conflict = || {
+        diagnostic(
+            "user_identity_conflict",
+            "The invalid saved username cannot be recovered without changing an established or uncertain identity",
+        )
+    };
+    let journal = store.load_journal()?.ok_or_else(conflict)?;
+    // v0.5.0 saved the OS-derived name after /users/create rejected uppercase
+    // or dots. The Server grammar proves that name could not have been created.
+    // Only repair that exact unfinished step, before any credential/Runner state.
+    if record.configured
+        || journal.environment.configured
+        || !record.projects.is_empty()
+        || !journal.environment.projects.is_empty()
+        || username != account_client_id_prefix(&record.request.account.name)
+        || journal.environment.environment_id != record.environment_id
+        || journal.environment.request != record.request
+        || journal.environment.username != record.username
+        || journal.steps.get(&SetupStep::UserAuthentication) != Some(&StepState::Started)
+        || journal
+            .steps
+            .keys()
+            .any(|step| *step > SetupStep::UserAuthentication)
+        || journal
+            .last_diagnostic
+            .as_ref()
+            .map(|error| error.code.as_str())
+            != Some("server_request_failed")
+        || store.load_environment()?.is_some()
+    {
+        return Err(conflict());
+    }
+    for name in [
+        "webcodex-user-token",
+        "runner.toml",
+        "enrollment-recovery.json",
+    ] {
+        match std::fs::symlink_metadata(store.root().join(name)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(SetupDiagnostic::io()),
+            Ok(_) => return Err(conflict()),
+        }
+    }
+    // The setup engine persists this correction before applying the step. Keep
+    // the environment, OS owner and already allocated Runner ID unchanged.
+    record.username = Some(account_username(&record.request.account.name));
+    Ok(())
 }
 fn project_record(path: &Path) -> ProjectRecord {
     ProjectRecord {
@@ -2279,6 +2563,46 @@ pub(crate) fn bootstrap_token(store: &EnvironmentStore) -> SetupResultValue<Secr
         )
     })
 }
+fn loopback_listen(listen: &str) -> bool {
+    listen
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|addr| addr.ip().is_loopback())
+}
+
+/// Backfill only the local Server whose saved binding still matches. Setup
+/// requires a match; package upgrades leave other configurations as found.
+/// Both callers hold the Environment fence.
+pub(crate) fn backfill_server_defaults(
+    store: &EnvironmentStore,
+    record: &EnvironmentRecord,
+) -> SetupResultValue<bool> {
+    use webcodex_core::server_environment::{
+        needs_managed_loopback_default, parse_env_file_line, MANAGED_LOOPBACK, SERVER_DEFAULTS,
+    };
+    let EnvironmentMode::Create { listen } = &record.request.mode else {
+        return Ok(false);
+    };
+    let path = store.root().join("server/webcodex.env");
+    let bytes = read_private(&path)?;
+    let content = std::str::from_utf8(&bytes).map_err(|_| SetupDiagnostic::io())?;
+    let mut bindings = content
+        .lines()
+        .filter_map(parse_env_file_line)
+        .flatten()
+        .filter(|(key, _)| key == "WEBCODEX_ADDR");
+    if bindings.next().is_none_or(|(_, value)| &value != listen) || bindings.next().is_some() {
+        return Ok(false);
+    }
+    if loopback_listen(listen) && needs_managed_loopback_default(content) {
+        crate::storage::append_private_env_line(
+            &path,
+            &bytes,
+            &format!("{SERVER_DEFAULTS}={MANAGED_LOOPBACK}"),
+        )?;
+    }
+    Ok(true)
+}
+
 pub(crate) fn env_value(content: &str, key: &str) -> Option<String> {
     content
         .lines()

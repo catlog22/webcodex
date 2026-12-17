@@ -41,7 +41,7 @@ impl ToolRuntime {
         let include_validation_summary = include_validation_summary.unwrap_or(true);
 
         if let Err(result) = self
-            .authorize_session_target(&session_id, "finish_coding_task", auth)
+            .authorize_session_target(&session_id, "finish_coding_task", Some(&project), auth)
             .await
         {
             return result;
@@ -50,6 +50,13 @@ impl ToolRuntime {
             Ok(resolved) => resolved,
             Err(err) => return err.into_tool_result(),
         };
+        // A caller may omit the display summary, but cannot suppress required
+        // validation evidence for an operator-configured Project.
+        let include_validation_summary = include_validation_summary
+            || self
+                .project_quality_policies
+                .get(&resolved.resolved_id)
+                .is_some();
         let session_summary = match self
             .sessions
             .summary(&session_id, Some(CLOSEOUT_SESSION_EVENT_LIMIT))
@@ -363,13 +370,24 @@ impl ToolRuntime {
             );
 
         // Capture policy inputs before constructing any full/compact result.
-        let facts = evidence.facts(
+        let mut facts = evidence.facts(
             observed_workspace,
             Some(observed_hygiene),
             job_snapshot.facts(),
         );
         let session_changed_during_snapshot = evidence.revision.is_none()
             || evidence.revision != self.sessions.handoff_revision(&session_id);
+        self.apply_project_quality_requirements(
+            &mut facts,
+            &resolved.resolved_id,
+            resolved
+                .runner_connected
+                .then_some(resolved.root_fingerprint.as_deref())
+                .flatten(),
+            &evidence.summary,
+            session_changed_during_snapshot || external_observations_changed_during_snapshot,
+            evidence.revision,
+        );
         let acceptance_context = || AcceptanceContext {
             outputs: task_outputs.as_ref(),
             snapshot_changed: session_changed_during_snapshot
@@ -466,7 +484,7 @@ impl ToolRuntime {
             }
         }
         if summary_only {
-            return ToolResult::ok(compact_finish_output(&decision.output));
+            return ToolResult::ok(compact_finish_output(decision.output));
         }
         let decision = decision.output;
         for field in [
@@ -555,13 +573,12 @@ pub(super) fn finish_decision_output(
     let mut decision = json!({
         "workspace_clean": facts.workspace_clean(),
         "workspace_conflicts": facts.workspace_conflicts().unwrap_or(0),
-        "hygiene_clean": hygiene.and_then(|h| h.clean).unwrap_or(true),
+        "hygiene_clean": facts.hygiene_clean(),
         "hygiene_secret_like_paths": hygiene.map(|h| h.secret_like_paths).unwrap_or(0),
         "hygiene_truncated": hygiene.is_some_and(|h| h.truncated),
         "jobs": compact_jobs(presentation.get("jobs").unwrap_or(&Value::Null)),
         "tool_failures": compact_tool_failures(presentation.get("tool_failures").unwrap_or(&Value::Null)),
         "validation": compact_validation(presentation.get("validation").unwrap_or(&Value::Null)),
-        "review_evidence": compact_review_evidence(presentation.get("review_evidence").unwrap_or(&Value::Null)),
         "work_performed": presentation.get("work_performed").cloned().unwrap_or_else(|| json!([])),
         "changed_paths": presentation.get("changed_paths").cloned().unwrap_or_else(|| json!([])),
         "warnings": presentation.get("final_warnings").cloned().unwrap_or_else(|| json!([])),
@@ -618,33 +635,35 @@ pub(super) fn finish_decision_output(
     }
 }
 
-pub(super) fn compact_finish_output(decision: &Value) -> Value {
-    let mut output = json!({
-        "summary_only": true,
-        "workspace_clean": decision.get("workspace_clean").cloned().unwrap_or(Value::Null),
-        "workspace_conflicts": decision.get("workspace_conflicts").cloned().unwrap_or(json!(0)),
-        "hygiene_clean": decision.get("hygiene_clean").cloned().unwrap_or(json!(true)),
-        "hygiene_secret_like_paths": decision.get("hygiene_secret_like_paths").cloned().unwrap_or(json!(0)),
-        "hygiene_truncated": decision.get("hygiene_truncated").cloned().unwrap_or(json!(false)),
-        "jobs": decision.get("jobs").cloned().unwrap_or_else(|| compact_jobs(&Value::Null)),
-        "validation": compact_finish_validation(decision.get("validation").unwrap_or(&Value::Null)),
-        "tool_failures": decision.get("tool_failures").cloned().unwrap_or_else(|| compact_tool_failures(&Value::Null)),
-        "task_outcome": decision.get("task_outcome").cloned().unwrap_or(Value::Null),
-        "acceptance": decision.get("acceptance").cloned().unwrap_or(Value::Null),
-        "evidence_integrity": decision.get("evidence_integrity").cloned().unwrap_or(Value::Null),
-        "warnings": decision.get("warnings").cloned().unwrap_or_else(|| json!([])),
-        "suggested_next_actions": decision.get("suggested_next_actions").cloned().unwrap_or_else(|| json!([])),
-    });
-    if let Some(presentation) = decision.get("presentation") {
-        output["presentation"] = presentation.clone();
-    }
-    if let Some(follow_up) = decision.get("goal_follow_up") {
-        output["goal_follow_up"] = follow_up.clone();
-    }
-    if let Some(outputs) = decision.get("task_outputs") {
-        output["task_outputs"] = outputs.clone();
-    }
-    output
+/// Narrow the owned canonical decision without rebuilding its shared fields.
+pub(super) fn compact_finish_output(mut decision: Value) -> Value {
+    decision
+        .as_object_mut()
+        .expect("finish decision is an object")
+        .retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "workspace_clean"
+                    | "workspace_conflicts"
+                    | "hygiene_clean"
+                    | "hygiene_secret_like_paths"
+                    | "hygiene_truncated"
+                    | "jobs"
+                    | "validation"
+                    | "tool_failures"
+                    | "task_outcome"
+                    | "acceptance"
+                    | "evidence_integrity"
+                    | "warnings"
+                    | "suggested_next_actions"
+                    | "presentation"
+                    | "goal_follow_up"
+                    | "task_outputs"
+            )
+        });
+    decision["validation"] = compact_finish_validation(&decision["validation"]);
+    decision["summary_only"] = json!(true);
+    decision
 }
 
 fn compact_finish_validation(validation: &Value) -> Value {

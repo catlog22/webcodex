@@ -8,22 +8,16 @@ use webcodex_core::desktop_runtime_contract::{ProtocolCompatibility, DESKTOP_RUN
 #[cfg(test)]
 mod tests;
 
-async fn observe_runtime_runner(config: &StoredDesktopConfig) -> DesktopResult<Value> {
+pub(super) async fn observe_runtime_runner(config: &StoredDesktopConfig) -> DesktopResult<Value> {
     // Fleet overview reports Server identity and aggregate jobs. Selection must
     // observe the exact saved Runner for both interruption and build checks.
-    let mut runtime = config
+    let runtime = config
         .runtime
-        .clone()
+        .as_ref()
         .ok_or_else(|| runtime_selection::error("runtime_identity_unavailable"))?;
-    runtime.runner_client_id = Some(
-        stored_runner_client_id(config)
-            .ok_or_else(|| runtime_selection::error("runtime_identity_unavailable"))?,
-    );
-    crate::workspace::query(
-        &runtime,
-        crate::workspace::WorkspaceRequest::RunnerDetails {},
-    )
-    .await
+    let client_id = stored_runner_client_id(config)
+        .ok_or_else(|| runtime_selection::error("runtime_identity_unavailable"))?;
+    crate::workspace::observe_runner(runtime, &client_id).await
 }
 
 fn verify_selected_runner(
@@ -48,7 +42,7 @@ impl AppState {
             let slot = self.core.lock().await;
             let core = slot
                 .as_ref()
-                .ok_or_else(|| runtime_selection::error("desktop_operation_busy"))?;
+                .ok_or_else(|| self.operations.missing_core_error())?;
             (
                 core.runtime_settings_snapshot().await,
                 core.config.clone(),

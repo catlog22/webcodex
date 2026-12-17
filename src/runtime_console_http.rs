@@ -97,6 +97,7 @@ pub(crate) fn routes() -> Router {
         .push(
             Router::with_path(api_path(RouteId::RuntimeConsoleBrowserStatus)).post(browser_status),
         )
+        .push(Router::with_path(api_path(RouteId::RuntimeConsoleChatgptCheck)).post(chatgpt_check))
         .push(Router::with_path(api_path(RouteId::RuntimeConsoleWindows)).post(windows))
         .push(Router::with_path(api_path(RouteId::RuntimeConsoleWindow)).post(window))
         .push(Router::with_path(api_path(RouteId::RuntimeConsoleTrace)).post(trace::read))
@@ -266,17 +267,23 @@ struct OverviewInput {
     include_projects: Option<bool>,
 }
 
+// Native probes keep the JSON body accepted by older Servers. Explicit JSON wins.
+fn sessions_requested(req: &Request, include_sessions: Option<bool>) -> bool {
+    include_sessions.unwrap_or_else(|| req.query::<bool>("include_sessions") != Some(false))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunnerInput {
     client_id: String,
+    include_sessions: Option<bool>,
     #[serde(default)]
     project_limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BrowserStatusInput {
+struct ExactRunnerInput {
     client_id: String,
 }
 
@@ -843,12 +850,9 @@ struct RuntimeConsoleProject {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum RuntimeConsoleProjectLineage {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Retained Console wire variant; the current inventory projection omits lineage"
-        )
+    #[expect(
+        dead_code,
+        reason = "Retained Console wire variant; the current inventory projection omits lineage"
     )]
     ManagedWorktreeSource {
         source_project_id: String,
@@ -1117,6 +1121,27 @@ fn messages_from_result(
         .collect()
 }
 
+// The routed message handlers authorize the exact Session independently.
+fn check_runtime_session_project(
+    runtime: &ToolRuntime,
+    project: &str,
+    session_id: &str,
+) -> Result<(), RuntimeConsoleError> {
+    if !valid_project_id(project) || !is_valid_session_id(session_id) {
+        return Err(RuntimeConsoleError::Invalid);
+    }
+    if runtime
+        .sessions
+        .session_project(session_id)
+        .flatten()
+        .as_deref()
+        != Some(project)
+    {
+        return Err(RuntimeConsoleError::NotFound);
+    }
+    Ok(())
+}
+
 async fn authorize_runtime_session_project(
     runtime: &ToolRuntime,
     auth: &AuthContext,
@@ -1124,18 +1149,12 @@ async fn authorize_runtime_session_project(
     session_id: &str,
     tool_name: &str,
 ) -> Result<(), RuntimeConsoleError> {
-    if !valid_project_id(project) || !is_valid_session_id(session_id) {
-        return Err(RuntimeConsoleError::Invalid);
-    }
-    let resolved = runtime
-        .authorize_session_target(session_id, tool_name, Some(auth))
+    check_runtime_session_project(runtime, project, session_id)?;
+    runtime
+        .authorize_session_target(session_id, tool_name, Some(project), Some(auth))
         .await
-        .map_err(|_| RuntimeConsoleError::NotFound)?;
-    if resolved.as_ref().map(|value| value.resolved_id.as_str()) == Some(project) {
-        Ok(())
-    } else {
-        Err(RuntimeConsoleError::NotFound)
-    }
+        .map(|_| ())
+        .map_err(|_| RuntimeConsoleError::NotFound)
 }
 
 fn add_console_aggregate(
@@ -1922,10 +1941,14 @@ async fn overview_for_auth_detail(
     } else {
         RunningJobSnapshot::default()
     };
+    let history_unavailable = !include_sessions && !project_access;
     let home = visible.as_ref().map_or_else(
         || RuntimeConsoleHomeScan {
-            workflow: RuntimeConsoleWorkflowAggregate::default(),
-            recent_sessions: finalize_recent_sessions(Vec::new(), false),
+            workflow: RuntimeConsoleWorkflowAggregate {
+                truncated: history_unavailable,
+                ..Default::default()
+            },
+            recent_sessions: finalize_recent_sessions(Vec::new(), history_unavailable),
             projects: Vec::new(),
             runner_sessions: HashMap::new(),
             runner_projects_scanned: HashMap::new(),
@@ -1951,7 +1974,16 @@ async fn overview_for_auth_detail(
             }
         },
     );
-    let runners = runner_fleet_rows(&runners.runners, &home);
+    let mut runners = runner_fleet_rows(&runners.runners, &home);
+    if !include_sessions {
+        let unscanned: HashSet<_> = home.projects.iter().map(|p| p.client_id.as_str()).collect();
+        for row in &mut runners {
+            if !project_access || unscanned.contains(row.client_id.as_str()) {
+                row.projects_scan_partial = true;
+                row.sessions.sessions_truncated = true;
+            }
+        }
+    }
     let unavailable = runner_count.saturating_sub(online.saturating_add(stale));
     let active_windows = active_window_count_for_auth(runtime, auth).await?;
     Ok(RuntimeConsoleOverview {
@@ -1987,6 +2019,7 @@ async fn runner_for_auth(
     auth: &AuthContext,
     client_id: &str,
     project_limit: Option<usize>,
+    include_sessions: bool,
 ) -> Result<RuntimeConsoleRunner, RuntimeConsoleError> {
     require_runtime_read(auth)?;
     if client_id.is_empty()
@@ -2016,36 +2049,50 @@ async fn runner_for_auth(
     let visible_projects_truncated = visible_projects
         .as_ref()
         .is_some_and(|visible| visible.truncated);
-    let running_jobs = running_jobs_for_auth(runtime, auth, None).await?;
+    let running_jobs = if include_sessions && visible_project_count > 0 {
+        Some(running_jobs_for_auth(runtime, auth, None).await?)
+    } else {
+        None
+    };
     let (jobs, jobs_truncated) = runner_jobs_for_auth(runtime, auth, client_id).await?;
     let mut project_summaries = Vec::new();
     let mut recent_sessions = Vec::new();
-    let mut session_scan_truncated = false;
+    let mut session_scan_truncated = !include_sessions && !project_access;
     for project in visible_projects
         .map(|visible| visible.projects)
         .unwrap_or_default()
         .into_iter()
         .take(project_limit)
     {
-        let mut list = runtime
-            .workflow_sessions_console_list(&project.id, Some(CONSOLE_AGGREGATE_SESSION_LIMIT));
-        apply_running_jobs_to_list(&mut list, &project.id, &running_jobs);
-        session_scan_truncated |= list.truncated;
-        recent_sessions.extend(list.sessions.iter().cloned().map(|session| {
-            RuntimeConsoleRecentSession {
-                client_id: client_id.to_string(),
-                project_id: project.id.clone(),
-                project_name: project.name.clone(),
-                session,
+        let sessions = if let Some(running_jobs) = &running_jobs {
+            let mut list = runtime
+                .workflow_sessions_console_list(&project.id, Some(CONSOLE_AGGREGATE_SESSION_LIMIT));
+            apply_running_jobs_to_list(&mut list, &project.id, running_jobs);
+            session_scan_truncated |= list.truncated;
+            let aggregate = aggregate_console_list(&list);
+            recent_sessions.extend(list.sessions.into_iter().map(|session| {
+                RuntimeConsoleRecentSession {
+                    client_id: client_id.to_string(),
+                    project_id: project.id.clone(),
+                    project_name: project.name.clone(),
+                    session,
+                }
+            }));
+            aggregate
+        } else {
+            session_scan_truncated = true;
+            WorkflowSessionConsoleAggregate {
+                sessions_truncated: true,
+                ..empty_console_aggregate()
             }
-        }));
+        };
         project_summaries.push(RuntimeConsoleRunnerProject {
             id: project.id,
             name: project.name,
             path: project.path,
             connected: project.connected,
             runner_status: project.runner_status,
-            sessions: aggregate_console_list(&list),
+            sessions,
         });
     }
     let projects_returned = project_summaries.len();
@@ -2107,14 +2154,7 @@ async fn session_messages_for_auth(
     input: WorkflowSessionMessagesInput,
 ) -> Result<RuntimeConsoleMessages, RuntimeConsoleError> {
     require_runtime_read(auth)?;
-    authorize_runtime_session_project(
-        runtime,
-        auth,
-        &input.project,
-        &input.session_id,
-        "list_session_messages",
-    )
-    .await?;
+    check_runtime_session_project(runtime, &input.project, &input.session_id)?;
     let limit = input
         .limit
         .unwrap_or(DEFAULT_MESSAGE_LIMIT)
@@ -2144,14 +2184,6 @@ async fn session_observe_for_auth(
     input: WorkflowSessionObserveInput,
 ) -> Result<RuntimeConsoleObservation, RuntimeConsoleError> {
     require_runtime_read(auth)?;
-    authorize_runtime_session_project(
-        runtime,
-        auth,
-        &input.project,
-        &input.session_id,
-        "observe_session_messages",
-    )
-    .await?;
     if input
         .after_observation_token
         .as_ref()
@@ -2163,6 +2195,7 @@ async fn session_observe_for_auth(
     {
         return Err(RuntimeConsoleError::Invalid);
     }
+    check_runtime_session_project(runtime, &input.project, &input.session_id)?;
     let limit = input
         .limit
         .unwrap_or(DEFAULT_MESSAGE_LIMIT)
@@ -2329,7 +2362,12 @@ async fn overview(req: &mut Request, depot: &mut Depot) -> ConsoleResult<impl Se
         }
         overview_primary::primary_for_auth(&runtime, &auth).await
     } else {
-        overview_for_auth_detail(&runtime, &auth, input.include_sessions.unwrap_or(true)).await
+        overview_for_auth_detail(
+            &runtime,
+            &auth,
+            sessions_requested(req, input.include_sessions),
+        )
+        .await
     };
     output.map(Json)
 }
@@ -2338,15 +2376,65 @@ async fn overview(req: &mut Request, depot: &mut Depot) -> ConsoleResult<impl Se
 async fn runner(req: &mut Request, depot: &mut Depot) -> ConsoleResult<impl Serialize> {
     let (runtime, auth) = prepared(req, depot).await?;
     let input: RunnerInput = parse_console_json(req).await?;
-    runner_for_auth(&runtime, &auth, &input.client_id, input.project_limit)
+    runner_for_auth(
+        &runtime,
+        &auth,
+        &input.client_id,
+        input.project_limit,
+        sessions_requested(req, input.include_sessions),
+    )
+    .await
+    .map(Json)
+}
+
+#[handler]
+async fn chatgpt_check(req: &mut Request, depot: &mut Depot) -> ConsoleResult {
+    let (runtime, auth) = prepared(req, depot).await?;
+    require_runtime_read(&auth)?;
+    // A personal admin still sees only personal history. Only the loopback
+    // Server's own credential can select its separate, unattributed history.
+    let (scope, user_id) = if let Some(id) = auth.personal_user_id() {
+        ("account", Some(id.to_owned()))
+    } else if auth.kind == crate::auth::AuthKind::Bootstrap
+        && crate::auth::get_config(depot).is_some_and(|c| c.is_loopback_bound())
+    {
+        ("local_server", None)
+    } else {
+        return Err(RuntimeConsoleError::Request {
+            status: 403,
+            message: "ChatGPT check history unavailable for this credential",
+        });
+    };
+    let input: ExactRunnerInput = parse_console_json(req).await?;
+    let client_id = bounded_client_id(&input.client_id).ok_or(RuntimeConsoleError::Invalid)?;
+    let db = runtime
+        .window_activity_db
+        .as_ref()
+        .ok_or(RuntimeConsoleError::Internal)?;
+    let target = crate::action_audit_sessions::runner_digest(&client_id);
+    let last_check_at_ms = store_read::run(db, move |db| {
+        db.latest_chatgpt_runner_check(user_id.as_deref(), &target)
+    })
+    .await?;
+    // Reauthorize the exact target after the offloaded history read.
+    let access = crate::runner_http::runner_access_from_auth(Some(&auth));
+    if runtime
+        .runner_registry
+        .get_runner_view_for_auth(&client_id, access.as_ref())
         .await
-        .map(Json)
+        .is_none()
+    {
+        return Err(RuntimeConsoleError::NotFound);
+    }
+    Ok(Json(
+        serde_json::json!({ "client_id": client_id, "last_check_at_ms": last_check_at_ms, "scope": scope }),
+    ))
 }
 
 #[handler]
 async fn browser_status(req: &mut Request, depot: &mut Depot) -> ConsoleResult<impl Serialize> {
     let (runtime, auth) = prepared(req, depot).await?;
-    let input: BrowserStatusInput = parse_console_json(req).await?;
+    let input: ExactRunnerInput = parse_console_json(req).await?;
     if input.client_id.is_empty()
         || input.client_id.len() > 128
         || input.client_id.chars().any(char::is_control)

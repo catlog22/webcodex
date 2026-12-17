@@ -1,5 +1,7 @@
 //! Standalone transport owner. Admission and grants remain in the Server.
-use crate::project_entry::cloudflare_transport::{prepare_cloudflared, CloudflareTransport};
+use crate::project_entry::cloudflare_transport::{
+    prepare_cloudflared, start_failure_code, CloudflareTransport,
+};
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
@@ -87,14 +89,19 @@ pub async fn run_cloudflare_tunnel_with_stop(
     let lifecycle = async {
         let binary = prepare_cloudflared()
             .await
-            .map_err(|_| "cloudflare_binary_unavailable".to_owned())?;
+            .map_err(|error| error.code.to_owned())?;
         let deadline = Instant::now() + Duration::from_secs(60);
         let (origin, mut transport) = match &profile.provider {
-            TunnelProvider::CloudflareNamed { public_origin, .. } => (
+            TunnelProvider::CloudflareNamed {
+                public_origin,
+                protocol,
+                ..
+            } => (
                 public_origin.clone(),
                 CloudflareTransport::start_named(
                     &binary,
                     public_origin,
+                    *protocol,
                     profile
                         .token_file
                         .as_deref()
@@ -102,12 +109,12 @@ pub async fn run_cloudflare_tunnel_with_stop(
                     deadline,
                 )
                 .await
-                .map_err(|_| "cloudflare_start_failed".to_owned())?,
+                .map_err(|error| start_failure_code(error).to_owned())?,
             ),
             TunnelProvider::CloudflareQuick => {
                 CloudflareTransport::start_quick(&binary, &profile.local_target, deadline)
                     .await
-                    .map_err(|_| "cloudflare_start_failed".to_owned())?
+                    .map_err(|error| start_failure_code(error).to_owned())?
             }
             _ => return Err("cloudflare_provider_invalid".to_owned()),
         };
