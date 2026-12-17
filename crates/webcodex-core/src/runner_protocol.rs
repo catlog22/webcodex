@@ -1236,6 +1236,14 @@ runner_capabilities! {
         #[serde(default, skip_serializing_if = "is_false")]
         pub instruction_runtime: bool = false;
     }
+    /// Runner-owned governed `self-evolving-workflow` (`evolve`) knowledge runtime.
+    /// Missing on older Runners is false; Servers fail closed instead of falling back to raw shell.
+    EvolveKnowledge => RUNNER_CAPABILITY_EVOLVE_KNOWLEDGE("evolve_knowledge_v1"),
+    v2_baseline = false {
+        /// Runner-owned `evolve` knowledge CLI execution support. Missing on older Runners is false.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub evolve_knowledge_v1: bool = false;
+    }
 }
 
 /// Bounded, non-secret status for the Runner's active configuration generation.
@@ -3115,6 +3123,7 @@ mod envelope_tests {
                 managed_ssh_resources: false,
                 runner_config_control: false,
                 instruction_runtime: false,
+                evolve_knowledge_v1: false,
             },
             policy: None,
             job_concurrency_limit: Some(4),

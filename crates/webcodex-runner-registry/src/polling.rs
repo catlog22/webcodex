@@ -175,6 +175,7 @@ impl RunnerRegistry {
                 if let Some(waiter) = pending.waiter.take() {
                     let (cwd, command_preview) = match &pending.operation {
                         RunnerOperation::RunnerInstruction(_)
+                        | RunnerOperation::EvolveKnowledge(_)
                         | RunnerOperation::RunnerConfig(_)
                         | RunnerOperation::SshResource(_) => (None, String::new()),
                         RunnerOperation::Skill(_) => (None, request_preview(&pending.request)),

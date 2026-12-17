@@ -38,6 +38,7 @@ mod discovery_tools;
 mod dispatch;
 mod docx_document;
 mod edit_tool_telemetry;
+mod evolve_knowledge;
 mod file_tools;
 pub(crate) mod files;
 mod git;

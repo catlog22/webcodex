@@ -26,6 +26,7 @@ use webcodex_core::coding_agent::{
     validate_request as validate_coding_agent_request, CodingAgentDispatchState,
     CodingAgentRequest, CodingAgentResponse,
 };
+use webcodex_core::evolve_knowledge::EvolveKnowledgeRequest;
 use webcodex_core::lsp_bridge::{RunnerLspPayload, RunnerLspRequest};
 use webcodex_core::mcp_gateway::{
     validate_request as validate_mcp_gateway_request, McpGatewayDispatchState, McpGatewayRequest,
@@ -2150,6 +2151,26 @@ impl RunnerRegistry {
         .await
     }
 
+    /// Enqueue one governed `evolve` knowledge operation against one exact
+    /// live Runner process holding the authorized Project.
+    pub async fn enqueue_evolve_knowledge(
+        &self,
+        client_id: &str,
+        expected_runner_instance_id: &str,
+        operation: EvolveKnowledgeRequest,
+        auth: Option<&crate::RunnerAccess>,
+        requested_by: String,
+    ) -> Result<(String, oneshot::Receiver<ShellRunResponse>), String> {
+        self.enqueue_runner_control_operation(
+            client_id,
+            expected_runner_instance_id,
+            RunnerOperation::EvolveKnowledge(operation),
+            auth,
+            requested_by,
+        )
+        .await
+    }
+
     /// Enqueue one narrow configured-instruction snapshot request against one
     /// exact live Runner process. The request carries no filesystem path.
     pub async fn enqueue_runner_instruction(
@@ -2200,6 +2221,12 @@ impl RunnerRegistry {
                 "invalid_runner_instruction_request: request was not started",
                 "capability_unavailable: Runner instruction runtime is unsupported",
                 PendingDispatchFence::RunnerInstruction { runner_instance_id },
+            ),
+            RunnerOperation::EvolveKnowledge(_) => (
+                RunnerFeature::EvolveKnowledge,
+                "invalid_evolve_knowledge_request: request was not started",
+                "capability_unavailable: Runner evolve knowledge runtime is unsupported",
+                PendingDispatchFence::EvolveKnowledge { runner_instance_id },
             ),
             _ => return Err("unsupported Runner control operation".to_string()),
         };

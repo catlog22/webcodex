@@ -149,6 +149,7 @@ impl ToolRuntime {
                             | RunnerCapabilityRequirement::ProjectBuild
                             | RunnerCapabilityRequirement::ProjectFormat
                             | RunnerCapabilityRequirement::SkillResourceExecution
+                            | RunnerCapabilityRequirement::EvolveKnowledge
                             | RunnerCapabilityRequirement::DetachedProcess
                             | RunnerCapabilityRequirement::StructuredScript
                     ) {
@@ -166,6 +167,11 @@ impl ToolRuntime {
                                 RunnerCapabilityRequirement::SkillResourceExecution
                             ) {
                                 "trusted Skill resource"
+                            } else if matches!(
+                                required,
+                                RunnerCapabilityRequirement::EvolveKnowledge
+                            ) {
+                                "evolve knowledge operation"
                             } else if matches!(
                                 required,
                                 RunnerCapabilityRequirement::DetachedProcess

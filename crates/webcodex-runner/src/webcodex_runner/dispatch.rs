@@ -442,6 +442,15 @@ pub(crate) fn dispatch_request_with_outcome(
             sink.submit_result_with_metadata(request_id, result, &current, runtime)
                 .map(|_| true)
         }
+        RunnerOperation::EvolveKnowledge(operation) => {
+            let result = super::evolve_knowledge::handle_evolve_knowledge_request(
+                &config.policy,
+                project_registry_dir,
+                &operation,
+            );
+            sink.submit_result_with_metadata(request_id, result, config, runtime)
+                .map(|_| true)
+        }
         RunnerOperation::SshResource(operation) => {
             let response = runtime.managed_ssh().handle(&config.static_ssh, operation);
             let result = CommandResult {

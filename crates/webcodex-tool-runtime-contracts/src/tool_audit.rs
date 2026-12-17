@@ -304,6 +304,47 @@ impl ToolCallAuditProjection for ToolCall {
                 "expected_revision": expected_revision,
                 "summary_bytes": completion_summary.len(),
             }),
+            Self::ReadEvolveKnowledge {
+                project,
+                operation,
+                timeout_secs,
+            } => serde_json::json!({
+                "project": project,
+                "action": operation.action_name(),
+                "scope": operation.scope().map(webcodex_core::evolve_knowledge::EvolveKnowledgeScope::as_cli_str),
+                "timeout_secs": timeout_secs,
+            }),
+            Self::ManageEvolveKnowledge {
+                project,
+                operation,
+                timeout_secs,
+            } => {
+                use webcodex_core::evolve_knowledge::EvolveKnowledgeManageOperation;
+                let confirm_human_approval = match operation {
+                    EvolveKnowledgeManageOperation::ApplyChange {
+                        confirm_human_approval,
+                        ..
+                    }
+                    | EvolveKnowledgeManageOperation::PublishCandidate {
+                        confirm_human_approval,
+                        ..
+                    } => Some(*confirm_human_approval),
+                    _ => None,
+                };
+                serde_json::json!({
+                    "project": project,
+                    "action": operation.action_name(),
+                    "scope": operation.scope().map(webcodex_core::evolve_knowledge::EvolveKnowledgeScope::as_cli_str),
+                    "writes_formal_wiki": matches!(
+                        operation,
+                        EvolveKnowledgeManageOperation::ApplyChange { .. }
+                            | EvolveKnowledgeManageOperation::PublishCandidate { .. }
+                            | EvolveKnowledgeManageOperation::Init
+                    ),
+                    "confirm_human_approval": confirm_human_approval,
+                    "timeout_secs": timeout_secs,
+                })
+            }
             Self::OpenWebcodexWorkbench { .. } => serde_json::json!({"workbench_open":true}),
             Self::ReadWebcodexResource { .. } => serde_json::json!({"resource_read":true}),
 

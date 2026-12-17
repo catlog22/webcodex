@@ -433,6 +433,8 @@ impl ToolCall {
     pub fn tool_name(&self) -> &'static str {
         match self {
             Self::CompleteWorkspaceTask { .. } => "complete_workspace_task",
+            Self::ReadEvolveKnowledge { .. } => "read_evolve_knowledge",
+            Self::ManageEvolveKnowledge { .. } => "manage_evolve_knowledge",
             Self::ListTools { .. } => "list_tools",
             Self::StartSession { .. } => "start_session",
             Self::WorkOnProject { .. } => "work_on_project",
@@ -796,6 +798,8 @@ impl ToolCall {
     pub fn project(&self) -> Option<&str> {
         match self {
             Self::CompleteWorkspaceTask { project, .. }
+            | Self::ReadEvolveKnowledge { project, .. }
+            | Self::ManageEvolveKnowledge { project, .. }
             | Self::ListSessions { project, .. }
             | Self::RecordExternalObservation { project, .. }
             | Self::ListExternalObservations { project, .. } => Some(project),

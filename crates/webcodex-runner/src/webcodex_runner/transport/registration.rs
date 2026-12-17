@@ -329,6 +329,7 @@ pub(crate) fn runner_register_capabilities(cfg: &RunnerConfig) -> RunnerCapabili
     capabilities.set(RunnerCapabilityId::RunnerConfigControl, true);
     // Configured instruction files are observed only through the narrow Runner-owned snapshot boundary.
     capabilities.set(RunnerCapabilityId::InstructionRuntime, true);
+    capabilities.set(RunnerCapabilityId::EvolveKnowledge, true);
     // MCP gateway support is fenced by the validated provider inventory in
     // registration rather than a separate capability bit. Older binaries omit
     // that inventory, so a newer Server will never target them.

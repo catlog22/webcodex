@@ -5,6 +5,64 @@ use serde_json::json;
 use webcodex_tool_contracts::{ObserveJobsWakeOn, ToolCall};
 
 #[test]
+fn evolve_knowledge_audit_omits_query_body_and_output_payload() {
+    let read_call = ToolCall::from_tool_name(
+        "read_evolve_knowledge",
+        json!({
+            "project": "agent:runner:demo",
+            "operation": {
+                "action": "search_context",
+                "query": "PRIVATE_QUERY_TERM",
+                "scope": "local"
+            }
+        }),
+    )
+    .unwrap();
+    let read_audit = read_call.session_log_arguments();
+    assert_eq!(read_audit["action"], "search_context");
+    assert_eq!(read_audit["scope"], "local");
+    assert!(!read_audit.to_string().contains("PRIVATE_QUERY_TERM"));
+
+    let manage_call = ToolCall::from_tool_name(
+        "manage_evolve_knowledge",
+        json!({
+            "project": "agent:runner:demo",
+            "operation": {
+                "action": "stage_wiki_add",
+                "kind": "constraint",
+                "text": "PRIVATE_KNOWLEDGE_BODY",
+                "title": "PRIVATE_TITLE",
+                "evidence": ["PRIVATE_EVIDENCE_REF"]
+            }
+        }),
+    )
+    .unwrap();
+    let manage_audit = manage_call.session_log_arguments();
+    assert_eq!(manage_audit["action"], "stage_wiki_add");
+    assert_eq!(manage_audit["writes_formal_wiki"], false);
+    assert!(!manage_audit.to_string().contains("PRIVATE_KNOWLEDGE_BODY"));
+    assert!(!manage_audit.to_string().contains("PRIVATE_TITLE"));
+    assert!(!manage_audit.to_string().contains("PRIVATE_EVIDENCE_REF"));
+
+    let result = crate::tool_audit::session_log_result_for_tool(
+        "read_evolve_knowledge",
+        &json!({
+            "ok": true,
+            "action": "search_context",
+            "exit_code": 0,
+            "data": {"secret": "PRIVATE_OUTPUT_PAYLOAD"},
+            "text": "PRIVATE_TEXT",
+            "truncated": false,
+            "state_changed": false
+        }),
+    );
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["action"], "search_context");
+    assert!(!result.to_string().contains("PRIVATE_OUTPUT_PAYLOAD"));
+    assert!(!result.to_string().contains("PRIVATE_TEXT"));
+}
+
+#[test]
 fn workspace_task_completion_audit_omits_report_content() {
     let call = ToolCall::from_tool_name(
         "complete_workspace_task",

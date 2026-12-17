@@ -267,6 +267,11 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
             ("state_changed", schema_type("boolean", "Whether durable Memory state changed.")),
             ("error_kind", schema_type("string", "Stable lifecycle/CAS/safety error code.")),
         ])),
+        "read_evolve_knowledge" | "manage_evolve_knowledge" => Some(
+            super::common::wrapped_typed_output_schema::<
+                webcodex_core::evolve_knowledge::EvolveKnowledgeResponse,
+            >(Vec::new()),
+        ),
         _ => None,
     }
 }

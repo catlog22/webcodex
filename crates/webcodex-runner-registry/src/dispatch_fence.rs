@@ -53,6 +53,9 @@ pub(super) enum PendingDispatchFence {
     RunnerInstruction {
         runner_instance_id: String,
     },
+    EvolveKnowledge {
+        runner_instance_id: String,
+    },
     RunnerConfig {
         runner_instance_id: String,
     },
@@ -100,6 +103,7 @@ impl PendingDispatchFence {
                 RunnerOperation::McpGateway(_)
                     | RunnerOperation::PersistentShell(_)
                     | RunnerOperation::RunnerInstruction(_)
+                    | RunnerOperation::EvolveKnowledge(_)
                     | RunnerOperation::RunnerConfig(_)
                     | RunnerOperation::SshResource(_)
                     | RunnerOperation::Skill(_)
@@ -129,6 +133,7 @@ impl PendingDispatchFence {
                 Self::RunnerInstruction { runner_instance_id },
                 RunnerOperation::RunnerInstruction(_),
             )
+            | (Self::EvolveKnowledge { runner_instance_id }, RunnerOperation::EvolveKnowledge(_))
             | (Self::RunnerConfig { runner_instance_id }, RunnerOperation::RunnerConfig(_))
             | (Self::SshResource { runner_instance_id }, RunnerOperation::SshResource(_))
             | (Self::Skill { runner_instance_id }, RunnerOperation::Skill(_)) => {
@@ -360,6 +365,14 @@ impl PendingDispatchFence {
                 "instruction observation",
                 "capability_unavailable",
                 "Runner instruction-runtime capability changed before dispatch",
+            ),
+            Self::EvolveKnowledge { runner_instance_id } => control_rejection(
+                runner,
+                runner_instance_id,
+                RunnerFeature::EvolveKnowledge,
+                "evolve knowledge operation",
+                "capability_unavailable",
+                "Runner evolve-knowledge capability changed before dispatch",
             ),
             Self::RunnerConfig { runner_instance_id } => control_rejection(
                 runner,

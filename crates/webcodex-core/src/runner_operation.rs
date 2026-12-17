@@ -6,6 +6,9 @@
 //! then operation identity and its required payload travel together.
 
 use crate::coding_agent::{validate_request as validate_coding_agent_request, CodingAgentRequest};
+use crate::evolve_knowledge::{
+    EvolveKnowledgeRequest, EVOLVE_KNOWLEDGE_REQUEST_KIND, EVOLVE_KNOWLEDGE_REQUEST_MAX_BYTES,
+};
 use crate::lsp_bridge::RunnerLspPayload;
 use crate::mcp_gateway::{validate_request as validate_mcp_gateway_request, McpGatewayRequest};
 use crate::plugin::{validate_request as validate_plugin_gateway_request, PluginGatewayRequest};
@@ -826,6 +829,7 @@ pub enum RunnerOperation {
     SshResource(SshResourceRequest),
     RunnerConfig(RunnerConfigOperationRequest),
     RunnerInstruction(RunnerInstructionRequest),
+    EvolveKnowledge(EvolveKnowledgeRequest),
 }
 
 impl RunnerOperation {
@@ -866,6 +870,7 @@ impl RunnerOperation {
             Self::SshResource(_) => "ssh_resource",
             Self::RunnerConfig(_) => RUNNER_CONFIG_REQUEST_KIND,
             Self::RunnerInstruction(_) => RUNNER_INSTRUCTION_REQUEST_KIND,
+            Self::EvolveKnowledge(_) => EVOLVE_KNOWLEDGE_REQUEST_KIND,
         }
     }
 
@@ -1179,6 +1184,18 @@ fn encode_operation(
             }
             wire.content = Some(content);
             wire.timeout_secs = 30;
+        }
+        RunnerOperation::EvolveKnowledge(operation) => {
+            operation
+                .validate()
+                .map_err(|error| format!("invalid Evolve knowledge request: {error}"))?;
+            let content = serde_json::to_string(&operation)
+                .map_err(|error| format!("could not encode Evolve knowledge request: {error}"))?;
+            if content.len() > EVOLVE_KNOWLEDGE_REQUEST_MAX_BYTES {
+                return Err("Evolve knowledge request exceeds V2 payload bound".to_string());
+            }
+            wire.content = Some(content);
+            wire.timeout_secs = operation.effective_timeout_secs();
         }
     }
     Ok(wire)
@@ -1793,6 +1810,21 @@ fn decode_operation(wire: &RunnerRequest) -> Result<RunnerOperation, String> {
                 .validate()
                 .map_err(|error| format!("invalid Runner config request: {error}"))?;
             Ok(RunnerOperation::RunnerConfig(operation))
+        }
+        EVOLVE_KNOWLEDGE_REQUEST_KIND => {
+            ensure_special_payloads_absent(wire)?;
+            ensure_empty_generic_execution_fields(wire, true)?;
+            let content = bounded_content(
+                wire,
+                EVOLVE_KNOWLEDGE_REQUEST_MAX_BYTES,
+                EVOLVE_KNOWLEDGE_REQUEST_KIND,
+            )?;
+            let operation = serde_json::from_str::<EvolveKnowledgeRequest>(content)
+                .map_err(|error| format!("invalid Evolve knowledge payload: {error}"))?;
+            operation
+                .validate()
+                .map_err(|error| format!("invalid Evolve knowledge request: {error}"))?;
+            Ok(RunnerOperation::EvolveKnowledge(operation))
         }
         kind => Err(format!("unknown Runner V2 request kind: {kind}")),
     }

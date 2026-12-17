@@ -20,6 +20,26 @@ pub enum ToolCall {
         completion_summary: String,
     },
 
+    /// Read-only self-evolving-workflow (`evolve`) knowledge retrieval and inspection.
+    ReadEvolveKnowledge {
+        #[schemars(length(min = 1, max = 512))]
+        project: String,
+        operation: webcodex_core::evolve_knowledge::EvolveKnowledgeReadOperation,
+        #[serde(default)]
+        #[schemars(range(min = 1, max = 120))]
+        timeout_secs: Option<u64>,
+    },
+
+    /// Governed self-evolving-workflow (`evolve`) memory, staging, closeout, and approved Wiki publishing.
+    ManageEvolveKnowledge {
+        #[schemars(length(min = 1, max = 512))]
+        project: String,
+        operation: webcodex_core::evolve_knowledge::EvolveKnowledgeManageOperation,
+        #[serde(default)]
+        #[schemars(range(min = 1, max = 120))]
+        timeout_secs: Option<u64>,
+    },
+
     /// List registered tool runtime tools.
     ListTools {
         /// Optional read_tool_manifest category filter such as artifact, edit, session, git, or runtime.

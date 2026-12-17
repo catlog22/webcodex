@@ -59,6 +59,24 @@ impl AuthorizedDispatch<'_, '_> {
                     )
                     .await
             }
+            ToolCall::ReadEvolveKnowledge {
+                project,
+                operation,
+                timeout_secs,
+            } => {
+                runtime
+                    .evolve_knowledge_read(project, operation, timeout_secs, auth)
+                    .await
+            }
+            ToolCall::ManageEvolveKnowledge {
+                project,
+                operation,
+                timeout_secs,
+            } => {
+                runtime
+                    .evolve_knowledge_manage(project, operation, timeout_secs, auth)
+                    .await
+            }
 
             ToolCall::OpenWebcodexWorkbench {
                 client_id,
