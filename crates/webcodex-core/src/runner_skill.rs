@@ -189,7 +189,9 @@ fn validate_execution_target(
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if !path.starts_with("scripts/") || !matches!(extension.as_str(), "py" | "sh") {
+    if !path.starts_with("scripts/")
+        || !matches!(extension.as_str(), "py" | "sh" | "mjs" | "js" | "cjs")
+    {
         return Err("invalid Runner Skill executable resource");
     }
     match expected_source {
@@ -880,6 +882,25 @@ mod tests {
             &"x".repeat(MAX_SKILL_RESOURCE_PATH_CHARS + 1),
         ] {
             assert!(normalize_runner_skill_resource_path(invalid).is_err());
+        }
+
+        for valid_script in [
+            "scripts/tool.py",
+            "scripts/tool.sh",
+            "scripts/ui-search.mjs",
+            "scripts/validate-tokens.cjs",
+            "scripts/helper.js",
+        ] {
+            let req = RunnerSkillExecutionRequest {
+                skill_id: configured().skill_id().to_string(),
+                expected_source: RunnerSkillSource::Configured,
+                path: valid_script.to_string(),
+                expected_definition_revision: "a".repeat(64),
+                expected_package_revision: None,
+                expected_resource_sha256: "b".repeat(64),
+                args: vec!["--check".to_string()],
+            };
+            assert!(req.validate().is_ok(), "{valid_script}");
         }
     }
 }

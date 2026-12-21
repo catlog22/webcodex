@@ -83,6 +83,27 @@ pub(super) fn compact_tool(tool: &mut Value) {
         if name == "edit_project_files" {
             compact_primary_editor_schema(schema);
         }
+        for (target, pointers) in [
+            ("read_files", &["/properties/items/items"][..]),
+            ("search_project_texts", &["/properties/queries/items"][..]),
+            ("observe_jobs", &["/properties/items/items"][..]),
+            (
+                "project_build",
+                &["/properties/scope", "/properties/targets"][..],
+            ),
+            (
+                "project_validate",
+                &["/properties/scope", "/properties/test"][..],
+            ),
+        ] {
+            if name == target {
+                for pointer in pointers {
+                    if let Some(subtree) = schema.pointer_mut(pointer) {
+                        strip_schema_descriptions(subtree);
+                    }
+                }
+            }
+        }
         if name == "get_work_result_state" {
             // The App consumes the canonical file contract. Discovery retains
             // its exact inline fields and constraints without repeating prose.

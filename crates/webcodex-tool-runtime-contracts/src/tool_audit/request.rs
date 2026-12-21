@@ -1,6 +1,107 @@
 //! Request-field allowlists. Raw inputs are never an audit fallback.
 use super::*;
 
+pub(super) fn lsp_query_audit_projection(call: &LspQueryToolCall) -> Value {
+    match call {
+        LspQueryToolCall::Status { project, .. } => serde_json::json!({
+            "action": "status",
+            "project": project,
+        }),
+        LspQueryToolCall::DocumentSymbols {
+            project,
+            path,
+            limit,
+            ..
+        } => serde_json::json!({
+            "action": "document_symbols",
+            "project": project,
+            "path": path,
+            "limit": limit,
+        }),
+        LspQueryToolCall::Diagnostics {
+            project,
+            path,
+            limit,
+            ..
+        } => serde_json::json!({
+            "action": "diagnostics",
+            "project": project,
+            "path": path,
+            "limit": limit,
+        }),
+        LspQueryToolCall::Hover {
+            project,
+            path,
+            line,
+            column,
+            ..
+        } => serde_json::json!({
+            "action": "hover",
+            "project": project,
+            "path": path,
+            "line": line,
+            "column": column,
+        }),
+        LspQueryToolCall::WorkspaceSymbols { project, limit, .. } => serde_json::json!({
+            "action": "workspace_symbols",
+            "project": project,
+            "query_present": true,
+            "limit": limit,
+        }),
+        LspQueryToolCall::Definition {
+            project,
+            path,
+            line,
+            column,
+            limit,
+            ..
+        } => serde_json::json!({
+            "action": "definition",
+            "project": project,
+            "path": path,
+            "line": line,
+            "column": column,
+            "limit": limit,
+        }),
+        LspQueryToolCall::References {
+            project,
+            path,
+            line,
+            column,
+            include_declaration,
+            limit,
+            ..
+        } => serde_json::json!({
+            "action": "references",
+            "project": project,
+            "path": path,
+            "line": line,
+            "column": column,
+            "include_declaration": include_declaration,
+            "limit": limit,
+        }),
+        LspQueryToolCall::CallHierarchy {
+            project,
+            path,
+            line,
+            column,
+            direction,
+            depth,
+            limit,
+            ..
+        } => serde_json::json!({
+            "action": "call_hierarchy",
+            "project": project,
+            "path": path,
+            "line": line,
+            "column": column,
+            "direction": direction,
+            "depth": depth,
+            "limit": limit,
+        }),
+    }
+}
+
 pub(super) fn browser_observe_audit_projection(call: &BrowserObserveToolCall) -> Value {
     let value = serde_json::to_value(call).unwrap_or_default();
     let mut out = serde_json::Map::new();

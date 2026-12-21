@@ -2452,13 +2452,17 @@ fn present_spreadsheet_descriptor_has_an_independent_capability_scoped_app() {
         let disabled = crate::mcp::tools::mcp_tools_list_payload_with_features_for_auth(
             compact, false, true, None,
         );
-        let descriptor = disabled["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|tool| tool["name"] == "present_spreadsheet")
-            .unwrap();
-        assert!(descriptor.pointer("/_meta/ui/resourceUri").is_none());
+        assert!(
+            disabled["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|tool| !matches!(
+                    tool["name"].as_str(),
+                    Some("present_spreadsheet" | "present_pdf" | "present_docx")
+                )),
+            "MCP Apps-only document readers must be hidden when app_enabled=false"
+        );
         assert!(!disabled["tools"]
             .as_array()
             .unwrap()

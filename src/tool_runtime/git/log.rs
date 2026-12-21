@@ -227,10 +227,21 @@ impl ToolRuntime {
             |head| git_log_command_at_head(head, limit, skip),
         );
         let output = match self
-            .run_project_command_capture(&resolved_project, command, 30, None)
+            .run_project_internal_posix_script_capture(&resolved_project, command.clone(), 30, None)
             .await
         {
             Ok(output) => output,
+            Err(err)
+                if Self::classify_run_shell_response_failure(&err) == "capability_unavailable" =>
+            {
+                match self
+                    .run_project_command_capture(&resolved_project, command, 30, None)
+                    .await
+                {
+                    Ok(output) => output,
+                    Err(e) => return ToolResult::err(e),
+                }
+            }
             Err(e) => return ToolResult::err(e),
         };
         if output.exit_code == Some(GIT_LOG_SNAPSHOT_UNAVAILABLE_EXIT) {

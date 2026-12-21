@@ -989,7 +989,7 @@ async fn mcp_oauth_tools_call_persists_user_and_client_attribution() {
             "method": "tools/call",
             "params": {
                 "name": crate::mcp::tools::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME,
-                "arguments": {"tool": "list_tools", "arguments": {}}
+                "arguments": {"tool": "list_runners", "arguments": {}}
             }
         }))
         .send(&service)
@@ -1264,7 +1264,7 @@ async fn http_mcp_2026_request_scoped_ack_redelivers_until_durable_resolution_bo
 
     let first_args = with_mcp_recording_session(json!({}), &session_id);
     let (status, first_body) =
-        stateless_2026_tool_call(&service, "secret", 222, "list_tools", first_args, None).await;
+        stateless_2026_tool_call(&service, "secret", 222, "list_runners", first_args, None).await;
     assert_eq!(status, StatusCode::OK, "{first_body}");
     let first = stateless_tool_output(&first_body);
     assert_eq!(
@@ -1283,7 +1283,7 @@ async fn http_mcp_2026_request_scoped_ack_redelivers_until_durable_resolution_bo
     let mut ack_args = with_mcp_recording_session(json!({}), &session_id);
     ack_args["_wc"]["ack_ref"] = json!(first_ack_ref);
     let (status, ack_body) =
-        stateless_2026_tool_call(&service, "secret", 223, "list_tools", ack_args, None).await;
+        stateless_2026_tool_call(&service, "secret", 223, "list_runners", ack_args, None).await;
     assert_eq!(status, StatusCode::OK, "{ack_body}");
     let acknowledged = stateless_tool_output(&ack_body);
     assert_eq!(
@@ -1314,8 +1314,15 @@ async fn http_mcp_2026_request_scoped_ack_redelivers_until_durable_resolution_bo
     assert!(retained[0].first_ack_observed_at.is_some());
 
     let forgotten_args = with_mcp_recording_session(json!({}), &session_id);
-    let (status, forgotten_body) =
-        stateless_2026_tool_call(&service, "secret", 224, "list_tools", forgotten_args, None).await;
+    let (status, forgotten_body) = stateless_2026_tool_call(
+        &service,
+        "secret",
+        224,
+        "list_runners",
+        forgotten_args,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{forgotten_body}");
     assert_eq!(
         stateless_tool_output(&forgotten_body)["session_attention"]["messages"][0]["message_id"],
@@ -1342,7 +1349,7 @@ async fn http_mcp_2026_request_scoped_ack_redelivers_until_durable_resolution_bo
         &service,
         "secret",
         226,
-        "list_tools",
+        "list_runners",
         after_resolve_args,
         None,
     )
@@ -1375,9 +1382,15 @@ async fn http_mcp_2026_request_scoped_ack_redelivers_until_durable_resolution_bo
 
     let mut stale_ref_args = with_mcp_recording_session(json!({}), &session_id);
     stale_ref_args["_wc"]["ack_ref"] = json!(first_ack_ref);
-    let (status, stale_ref_body) =
-        stateless_2026_tool_call(&service, "secret", 2271, "list_tools", stale_ref_args, None)
-            .await;
+    let (status, stale_ref_body) = stateless_2026_tool_call(
+        &service,
+        "secret",
+        2271,
+        "list_runners",
+        stale_ref_args,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{stale_ref_body}");
     let stale_ref_output = stateless_tool_output(&stale_ref_body);
     assert_eq!(
@@ -1476,7 +1489,7 @@ async fn http_mcp_2026_request_scoped_ack_redelivers_until_durable_resolution_bo
         &service,
         "secret",
         230,
-        "list_tools",
+        "list_runners",
         missing_ack_args,
         None,
     )
@@ -1511,7 +1524,7 @@ async fn http_mcp_2026_request_scoped_ack_redelivers_until_durable_resolution_bo
         &service,
         "secret",
         231,
-        "list_tools",
+        "list_runners",
         piggyback_args.clone(),
         None,
     )
@@ -1546,8 +1559,15 @@ async fn http_mcp_2026_request_scoped_ack_redelivers_until_durable_resolution_bo
         Some(resolution_text)
     );
 
-    let (status, replay_body) =
-        stateless_2026_tool_call(&service, "secret", 232, "list_tools", piggyback_args, None).await;
+    let (status, replay_body) = stateless_2026_tool_call(
+        &service,
+        "secret",
+        232,
+        "list_runners",
+        piggyback_args,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{replay_body}");
     assert_eq!(replay_body["result"]["isError"], false);
 
@@ -1583,7 +1603,7 @@ async fn http_mcp_2026_context_request_projects_post_tool_materials_nonfatally()
         }
     });
     let (status, body) =
-        stateless_2026_tool_call(&service, "secret", 226, "list_tools", arguments, None).await;
+        stateless_2026_tool_call(&service, "secret", 226, "list_runners", arguments, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["result"]["isError"], false);
     let output = stateless_tool_output(&body);
@@ -1706,7 +1726,7 @@ async fn http_mcp_2026_explicit_handoff_without_context_ack_body() {
         ),
         (
             "call_runtime_tool",
-            json!({"tool": "list_tools", "arguments": {}, "ack_session_context_revision": 0}),
+            json!({"tool": "list_runners", "arguments": {}, "ack_session_context_revision": 0}),
         ),
     ] {
         let (status, body) =

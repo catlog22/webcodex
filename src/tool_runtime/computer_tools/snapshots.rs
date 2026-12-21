@@ -47,8 +47,8 @@ pub(super) fn computer_snapshot_artifact_lifecycle_failure(
     );
     computer_suggested_recovery(
         result,
-        "read_project_artifact_metadata",
-        json!({"project": project, "path": path}),
+        "inspect_project_artifact",
+        json!({"project": project, "path": path, "action": "metadata"}),
     )
 }
 

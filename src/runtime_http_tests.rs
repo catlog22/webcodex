@@ -1310,7 +1310,11 @@ async fn http_tools_list_returns_names_and_count() {
     assert!(body["names"].is_array(), "names array must be present");
     let names = body["names"].as_array().unwrap();
     assert!(!names.is_empty(), "names must not be empty");
-    assert!(names.iter().any(|n| n == "list_tools"));
+    assert!(names.iter().any(|n| n == "read_tool_manifest"));
+    assert!(names.iter().any(|n| n == "query_lsp"));
+    for hidden in ["list_tools", "search_file_context", "find_definition"] {
+        assert!(!names.iter().any(|n| n == hidden), "exposed {hidden}");
+    }
     assert!(names.iter().any(|n| n == "read_git_log"));
     assert!(names.iter().any(|n| n == "read_workspace_changes"));
     assert!(names.iter().any(|n| n == "read_git_diff_hunks"));
@@ -1366,13 +1370,17 @@ async fn http_tools_list_supports_bounded_summary_request() {
     assert_eq!(body["truncated"], false);
     assert_eq!(body["total_count"], full_body["total_count"]);
     let names = body["names"].as_array().unwrap();
+    assert_eq!(names.len(), 2);
+    for tool in ["import_host_files", "save_project_artifact"] {
+        assert!(names.iter().any(|name| name == tool), "missing {tool}");
+    }
     for tool in [
         "begin_artifact_upload",
         "upload_artifact_chunk",
         "finish_artifact_upload",
         "abort_artifact_upload",
     ] {
-        assert!(names.iter().any(|name| name == tool), "missing {tool}");
+        assert!(!names.iter().any(|name| name == tool), "exposed {tool}");
     }
     for tool in body["tools"].as_array().unwrap() {
         assert!(tool.get("inputSchema").is_none(), "{tool:?}");

@@ -640,23 +640,48 @@ fn cli_search_context_unknown_fields_and_partial_reads_survive() {
     ] {
         assert!(text(&body).contains(evidence), "{}", text(&body));
     }
-    let partial = project(
-        "search_file_context",
-        true,
+    for tool_name in ["search_project_texts", "search_file_context"] {
+        let partial = project(
+            tool_name,
+            true,
+            json!({
+                "search":{"matches":[{"path":"src/a.rs","line":2}]},
+                "reads":{"items":[],"output_truncated":true},
+                "read_success":false,"read_error":"permission denied",
+                "read_request_count":1,"coalesced_read_count":1
+            }),
+        );
+        for evidence in [
+            "src/a.rs:2\n",
+            "read_success: false",
+            "permission denied",
+            "output_truncated: true",
+        ] {
+            assert!(text(&partial).contains(evidence), "{}", text(&partial));
+        }
+    }
+}
+
+#[test]
+fn cli_compound_search_without_reads_retains_query_failures() {
+    let body = project(
+        "search_project_texts",
+        false,
         json!({
-            "search":{"matches":[{"path":"src/a.rs","line":2}]},
-            "reads":{"items":[],"output_truncated":true},
-            "read_success":false,"read_error":"permission denied",
-            "read_request_count":1,"coalesced_read_count":1
+            "search": {"items":[
+                {"index":0,"success":false,"error":"invalid regex"},
+                {"index":1,"success":false,"error":"empty pattern"}
+            ]},
+            "state_changed":false
         }),
     );
     for evidence in [
-        "src/a.rs:2\n",
-        "read_success: false",
-        "permission denied",
-        "output_truncated: true",
+        "==> query 0",
+        "invalid regex",
+        "==> query 1",
+        "empty pattern",
     ] {
-        assert!(text(&partial).contains(evidence), "{}", text(&partial));
+        assert!(text(&body).contains(evidence), "{}", text(&body));
     }
 }
 

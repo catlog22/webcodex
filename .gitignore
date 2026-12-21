@@ -13,6 +13,8 @@ __pycache__/
 # Local Codex CLI workspace
 .codex
 .claude
+/.codegraph/
+/.evolve/
 # Generated patch files
 *.patch
 

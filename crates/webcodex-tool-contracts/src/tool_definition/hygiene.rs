@@ -1,5 +1,5 @@
 use super::RunnerCapabilityRequirement::{GitOrShell, Shell, StructuredProcess};
-use super::ToolVisibility::ModelVisible;
+use super::ToolVisibility::{ModelHidden, ModelVisible};
 use super::{git_like, model_spec, ToolDeclaration, ToolDefinition, TOOL_CATEGORY_CLEANUP};
 use crate::metadata::{
     ToolPathHint::{None as NoPath, PathList},
@@ -32,30 +32,27 @@ pub(super) const DEFINITIONS: &[ToolDefinition] = &[model_spec(
 )];
 
 pub(super) const CLEANUP_DEFINITIONS: &[ToolDefinition] = &[
-    model_spec(
-        ToolDeclaration {
-            name: "delete_project_files",
-            audit: super::ToolAuditPolicy::TYPED_CANONICAL,
-            visibility: ModelVisible,
-            category: TOOL_CATEGORY_CLEANUP,
-            runner_capability: Some(Shell),
-            provider_id: TOOL_PROVIDER_RUNNER,
-            semantic: super::ToolSemanticContract {
-                effect: super::ToolEffect::Mutate,
-                risk: ProjectWrite,
-                approval: super::ToolApprovalPolicy::Standard,
-                idempotency: super::ToolIdempotency::NonIdempotent,
-            },
-            required_scope: Some(PROJECT_WRITE),
-            requires_project: true,
-            path_hint: PathList,
-            destructive: true,
-            shell_like: false,
-            session_evidence: super::ToolSessionEvidencePolicy::NONE,
-        }
-        .define(),
-        "Delete selected project-relative files only; safer than arbitrary rm for cleanup.",
-    ),
+    ToolDeclaration {
+        name: "delete_project_files",
+        audit: super::ToolAuditPolicy::TYPED_CANONICAL,
+        visibility: ModelHidden,
+        category: TOOL_CATEGORY_CLEANUP,
+        runner_capability: Some(Shell),
+        provider_id: TOOL_PROVIDER_RUNNER,
+        semantic: super::ToolSemanticContract {
+            effect: super::ToolEffect::Mutate,
+            risk: ProjectWrite,
+            approval: super::ToolApprovalPolicy::Standard,
+            idempotency: super::ToolIdempotency::NonIdempotent,
+        },
+        required_scope: Some(PROJECT_WRITE),
+        requires_project: true,
+        path_hint: PathList,
+        destructive: true,
+        shell_like: false,
+        session_evidence: super::ToolSessionEvidencePolicy::NONE,
+    }
+    .define(),
     git_like(model_spec(
         ToolDeclaration {
             name: "restore_git_paths",

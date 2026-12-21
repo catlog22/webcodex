@@ -1702,3 +1702,208 @@ pub enum RunnerStatusFilter {
     Offline,
     Stale,
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LspQueryToolCall {
+    /// Probe Runner-side language-server availability and index readiness without starting a server.
+    Status {
+        /// Runner-registered project id.
+        project: String,
+        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap.
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    /// Hierarchical document symbols for a Project-relative supported source file.
+    DocumentSymbols {
+        /// Runner-registered project id.
+        project: String,
+        /// Project-relative UTF-8 path to a supported source file.
+        path: String,
+        #[schemars(extend("default" = 100))]
+        /// Maximum symbol nodes to return (default 100, clamped to 1..500).
+        #[schemars(range(min = 1))]
+        #[serde(default)]
+        limit: Option<usize>,
+        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap.
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    /// Latest bounded language-server publishDiagnostics for a Project-relative supported source file.
+    Diagnostics {
+        /// Runner-registered project id.
+        project: String,
+        /// Project-relative UTF-8 path to a supported source file.
+        path: String,
+        #[schemars(extend("default" = 100))]
+        /// Maximum normalized diagnostics to return (default 100, clamped to 1..200).
+        #[schemars(range(min = 1))]
+        #[serde(default)]
+        limit: Option<usize>,
+        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap.
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    /// Symbol type and documentation hover at a 1-based Unicode scalar position.
+    Hover {
+        /// Runner-registered project id.
+        project: String,
+        /// Project-relative UTF-8 path to a supported source file.
+        path: String,
+        /// 1-based line number.
+        #[schemars(range(min = 1))]
+        line: usize,
+        /// 1-based Unicode scalar column (end-of-line caret allowed at length+1).
+        #[schemars(range(min = 1))]
+        column: usize,
+        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap.
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    /// Bounded workspace symbols matching a non-empty query (1..200 characters).
+    WorkspaceSymbols {
+        /// Runner-registered project id.
+        project: String,
+        /// Non-empty workspace symbol query after trimming (1..200 characters).
+        #[schemars(length(min = 1, max = 200))]
+        query: String,
+        #[schemars(extend("default" = 50))]
+        /// Maximum workspace symbols to return (default 50, clamped to 1..200).
+        #[schemars(range(min = 1))]
+        #[serde(default)]
+        limit: Option<usize>,
+        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap.
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    /// Goto definition at a 1-based Unicode scalar position.
+    Definition {
+        /// Runner-registered project id.
+        project: String,
+        /// Project-relative UTF-8 path to a supported source file.
+        path: String,
+        /// 1-based line number.
+        #[schemars(range(min = 1))]
+        line: usize,
+        /// 1-based Unicode scalar column (end-of-line caret allowed at length+1).
+        #[schemars(range(min = 1))]
+        column: usize,
+        #[schemars(extend("default" = 20))]
+        /// Maximum locations to return (default 20, clamped to 1..100).
+        #[schemars(range(min = 1))]
+        #[serde(default)]
+        limit: Option<usize>,
+        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap.
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    /// Find references at a 1-based Unicode scalar position.
+    References {
+        /// Runner-registered project id.
+        project: String,
+        /// Project-relative UTF-8 path to a supported source file.
+        path: String,
+        /// 1-based line number.
+        #[schemars(range(min = 1))]
+        line: usize,
+        /// 1-based Unicode scalar column (end-of-line caret allowed at length+1).
+        #[schemars(range(min = 1))]
+        column: usize,
+        #[schemars(extend("default" = true))]
+        /// Include the declaration in results (default true).
+        #[serde(default = "default_true")]
+        include_declaration: bool,
+        #[schemars(extend("default" = 50))]
+        /// Maximum locations to return (default 50, clamped to 1..200).
+        #[schemars(range(min = 1))]
+        #[serde(default)]
+        limit: Option<usize>,
+        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap.
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+    /// Bounded incoming/outgoing semantic call hierarchy at a 1-based source position.
+    CallHierarchy {
+        /// Runner-registered project id.
+        project: String,
+        /// Project-relative UTF-8 path to a supported source file.
+        path: String,
+        /// 1-based line number.
+        #[schemars(range(min = 1))]
+        line: usize,
+        /// 1-based Unicode scalar column (end-of-line caret allowed at length+1).
+        #[schemars(range(min = 1))]
+        column: usize,
+        #[schemars(extend("default" = "both"))]
+        /// Call direction: incoming, outgoing, or both (default both).
+        #[serde(default)]
+        direction: CallHierarchyDirection,
+        #[schemars(extend("default" = 1))]
+        /// Breadth-first traversal depth (default 1, maximum 2).
+        #[schemars(range(min = 1, max = 2))]
+        #[serde(default = "default_call_hierarchy_depth")]
+        depth: usize,
+        #[schemars(extend("default" = 50))]
+        /// Global flattened edge result ceiling (default 50). Positive values above 100 are accepted and clamped to 100.
+        #[schemars(range(min = 1))]
+        #[serde(default = "default_call_hierarchy_limit")]
+        limit: usize,
+        /// Optional explicit wc_sess_* Workflow Session id from a prior compatible bootstrap.
+        #[serde(default)]
+        session_id: Option<String>,
+    },
+}
+
+impl LspQueryToolCall {
+    pub fn project(&self) -> &str {
+        match self {
+            Self::Status { project, .. }
+            | Self::DocumentSymbols { project, .. }
+            | Self::Diagnostics { project, .. }
+            | Self::Hover { project, .. }
+            | Self::WorkspaceSymbols { project, .. }
+            | Self::Definition { project, .. }
+            | Self::References { project, .. }
+            | Self::CallHierarchy { project, .. } => project.as_str(),
+        }
+    }
+
+    pub fn project_mut(&mut self) -> &mut String {
+        match self {
+            Self::Status { project, .. }
+            | Self::DocumentSymbols { project, .. }
+            | Self::Diagnostics { project, .. }
+            | Self::Hover { project, .. }
+            | Self::WorkspaceSymbols { project, .. }
+            | Self::Definition { project, .. }
+            | Self::References { project, .. }
+            | Self::CallHierarchy { project, .. } => project,
+        }
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::Status { session_id, .. }
+            | Self::DocumentSymbols { session_id, .. }
+            | Self::Diagnostics { session_id, .. }
+            | Self::Hover { session_id, .. }
+            | Self::WorkspaceSymbols { session_id, .. }
+            | Self::Definition { session_id, .. }
+            | Self::References { session_id, .. }
+            | Self::CallHierarchy { session_id, .. } => session_id.as_deref(),
+        }
+    }
+
+    pub const fn action_name(&self) -> &'static str {
+        match self {
+            Self::Status { .. } => "status",
+            Self::DocumentSymbols { .. } => "document_symbols",
+            Self::Diagnostics { .. } => "diagnostics",
+            Self::Hover { .. } => "hover",
+            Self::WorkspaceSymbols { .. } => "workspace_symbols",
+            Self::Definition { .. } => "definition",
+            Self::References { .. } => "references",
+            Self::CallHierarchy { .. } => "call_hierarchy",
+        }
+    }
+}

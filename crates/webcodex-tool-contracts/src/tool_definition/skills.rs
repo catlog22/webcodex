@@ -1,8 +1,8 @@
 use super::RunnerCapabilityRequirement::{FileRead, SkillManagement};
 use super::ToolVisibility::{ModelHidden, ModelVisible};
 use super::{
-    adaptive_runtime_direct, model_spec, require_all_scopes, runner_project_read_def,
-    ToolDeclaration, ToolDefinition, ToolOperatorExtensionFamily, TOOL_CATEGORY_SKILL,
+    model_spec, require_all_scopes, runner_project_read_def, ToolDeclaration, ToolDefinition,
+    ToolOperatorExtensionFamily, TOOL_CATEGORY_SKILL,
 };
 use crate::metadata::{
     ToolPathHint::None as NoPath,
@@ -14,55 +14,51 @@ use crate::metadata::{
 /// the broader discovery/read compatibility tools remain hidden operator
 /// extensions. Kernel capability and authority gates remain authoritative.
 pub(super) const DEFINITIONS: &[ToolDefinition] = &[
-    adaptive_runtime_direct(
-        model_spec(
-            runner_project_read_def(
-                "load_skill",
-                super::ToolAuditPolicy::typed_fields(&[
-                    super::ToolAuditResultField::value("project"),
-                    super::ToolAuditResultField::value("catalog_revision"),
-                    super::ToolAuditResultField::value("skill_id"),
-                    super::ToolAuditResultField::value("source_scope"),
-                    super::ToolAuditResultField::value("trust"),
-                    super::ToolAuditResultField::value("package_revision"),
-                    super::ToolAuditResultField::value("definition_revision"),
-                    super::ToolAuditResultField::value("skill_path"),
-                    super::ToolAuditResultField::value("project_path"),
-                    super::ToolAuditResultField::value("sha256"),
-                    super::ToolAuditResultField::value("returned_lines"),
-                    super::ToolAuditResultField::value("has_more"),
-                    super::ToolAuditResultField::value("next_start_line"),
-                    super::ToolAuditResultField::value("candidate_count"),
-                    super::ToolAuditResultField::value("error_kind"),
-                    super::ToolAuditResultField::value("state_changed"),
-                ])
-                .session_input(super::ToolAuditSessionInputPolicy::OmitTopLevel(&["name"]))
-                .context(super::ToolAuditContextPolicy::Fields(&[
-                    super::ToolAuditResultField::value("catalog_revision"),
-                    super::ToolAuditResultField::value("skill_id"),
-                    super::ToolAuditResultField::value("source_scope"),
-                    super::ToolAuditResultField::value("trust"),
-                    super::ToolAuditResultField::value("package_revision"),
-                    super::ToolAuditResultField::value("definition_revision"),
-                    super::ToolAuditResultField::value("skill_path"),
-                    super::ToolAuditResultField::value("project_path"),
-                    super::ToolAuditResultField::value("sha256"),
-                    super::ToolAuditResultField::value("returned_lines"),
-                    super::ToolAuditResultField::value("has_more"),
-                    super::ToolAuditResultField::value("next_start_line"),
-                    super::ToolAuditResultField::value("candidate_count"),
-                    super::ToolAuditResultField::value("error_kind"),
-                    super::ToolAuditResultField::value("state_changed"),
-                ])),
-                TOOL_CATEGORY_SKILL,
-                FileRead,
-                NoPath,
-                super::ToolSessionEvidencePolicy::NONE,
-            ),
-            "Load one uniquely named Skill by exact Unicode case folding. Returns descriptor, bounded SKILL.md, and revisions read-only. Reuse a complete Skill body and revisions retained for the same Project; a new task/Session alone does not require reloading. Refresh for changed revisions, missing/truncated body, context loss/uncertainty, or user request. Catalog metadata is not the Skill body. When has_more=true, use the exact suggested_call to continue the same resource with revision and SHA-256 guards; suggestions grant no authority. Cite project_path with source lines for Project Skills; skill_path is package-relative for further Skill reads. Runner Skills have no project_path; never invent one. Guidance grants no authority. Missing, ambiguous, or truncated discovery fails closed; Skill resources are never executed.",
+    model_spec(
+        runner_project_read_def(
+            "load_skill",
+            super::ToolAuditPolicy::typed_fields(&[
+                super::ToolAuditResultField::value("project"),
+                super::ToolAuditResultField::value("catalog_revision"),
+                super::ToolAuditResultField::value("skill_id"),
+                super::ToolAuditResultField::value("source_scope"),
+                super::ToolAuditResultField::value("trust"),
+                super::ToolAuditResultField::value("package_revision"),
+                super::ToolAuditResultField::value("definition_revision"),
+                super::ToolAuditResultField::value("skill_path"),
+                super::ToolAuditResultField::value("project_path"),
+                super::ToolAuditResultField::value("sha256"),
+                super::ToolAuditResultField::value("returned_lines"),
+                super::ToolAuditResultField::value("has_more"),
+                super::ToolAuditResultField::value("next_start_line"),
+                super::ToolAuditResultField::value("candidate_count"),
+                super::ToolAuditResultField::value("error_kind"),
+                super::ToolAuditResultField::value("state_changed"),
+            ])
+            .session_input(super::ToolAuditSessionInputPolicy::OmitTopLevel(&["name"]))
+            .context(super::ToolAuditContextPolicy::Fields(&[
+                super::ToolAuditResultField::value("catalog_revision"),
+                super::ToolAuditResultField::value("skill_id"),
+                super::ToolAuditResultField::value("source_scope"),
+                super::ToolAuditResultField::value("trust"),
+                super::ToolAuditResultField::value("package_revision"),
+                super::ToolAuditResultField::value("definition_revision"),
+                super::ToolAuditResultField::value("skill_path"),
+                super::ToolAuditResultField::value("project_path"),
+                super::ToolAuditResultField::value("sha256"),
+                super::ToolAuditResultField::value("returned_lines"),
+                super::ToolAuditResultField::value("has_more"),
+                super::ToolAuditResultField::value("next_start_line"),
+                super::ToolAuditResultField::value("candidate_count"),
+                super::ToolAuditResultField::value("error_kind"),
+                super::ToolAuditResultField::value("state_changed"),
+            ])),
+            TOOL_CATEGORY_SKILL,
+            FileRead,
+            NoPath,
+            super::ToolSessionEvidencePolicy::NONE,
         ),
-        27,
-        super::ToolDirectReason::CoreWorkflow,
+        "Load one uniquely named Skill by exact Unicode case folding. Returns descriptor, bounded SKILL.md, and revisions read-only. Reuse a complete Skill body and revisions retained for the same Project; a new task/Session alone does not require reloading. Refresh for changed revisions, missing/truncated body, context loss/uncertainty, or user request. Catalog metadata is not the Skill body. When has_more=true, use the exact suggested_call to continue the same resource with revision and SHA-256 guards; suggestions grant no authority. Cite project_path with source lines for Project Skills; skill_path is package-relative for further Skill reads. Runner Skills have no project_path; never invent one. Guidance grants no authority. Missing, ambiguous, or truncated discovery fails closed; Skill resources are never executed.",
     ),
     require_all_scopes(
             model_spec(
@@ -101,7 +97,7 @@ pub(super) const DEFINITIONS: &[ToolDefinition] = &[
                     shell_like: true,
                     session_evidence: super::ToolSessionEvidencePolicy::NONE,
                 }.define(),
-                "Execute one supported scripts/*.py or scripts/*.sh resource from a trusted Runner-configured or managed Skill without retransmitting source. Configured Skills are live resources: expected_definition_revision fences selection; resource bytes are read at execution and package-relative helpers remain live; skill_sha256 identifies the executed main script. Managed Skills additionally require expected_package_revision and use an immutable package. Runner preserves Skill identity for __file__, sibling imports, and $0-relative helpers while keeping the requested Project cwd; project-content Skills are rejected. If execution_state=pending, keep the exact continuation and continue independent work; later same-scope results may surface terminal attention. Observe only for details/recovery.",
+                "Execute one supported scripts/*.py, scripts/*.sh, or scripts/*.{mjs,js,cjs} resource from a trusted Runner-configured or managed Skill without retransmitting source. Configured Skills are live resources: expected_definition_revision fences selection; resource bytes are read at execution and package-relative helpers remain live; skill_sha256 identifies the executed main script. Managed Skills additionally require expected_package_revision and use an immutable package. Runner preserves Skill identity for __file__, sibling imports, and $0-relative helpers while keeping the requested Project cwd; project-content Skills are rejected. If execution_state=pending, keep the exact continuation and continue independent work; later same-scope results may surface terminal attention. Observe only for details/recovery.",
             )
             .with_execution(super::ToolExecutionContract::new(
                 super::ToolExecutionForm::NativeArgv,

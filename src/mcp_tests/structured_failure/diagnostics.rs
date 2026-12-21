@@ -218,7 +218,7 @@ async fn http_command_failure_diagnostics_preserve_client_and_execution_contract
                     arguments["timeout_secs"] = json!(30);
                     arguments["sync_wait_secs"] = json!(30);
                     // Exercise direct and gateway presentation; both must use the same policy.
-                    let mut params = if compact {
+                    let mut params = if compact || tool != "run_shell" {
                         adaptive_runtime_gateway_params(tool, arguments)
                     } else {
                         json!({"name":tool,"arguments":arguments})

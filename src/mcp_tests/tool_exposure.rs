@@ -496,7 +496,7 @@ async fn manifests_use_admitted_surface_routes_before_pagination() {
     for surface in [McpSurface::Cli, McpSurface::Adaptive] {
         for compact in [false, true] {
             for (name, mode) in [
-                ("find_definition", "gateway"),
+                ("query_lsp", "gateway"),
                 ("read_files", "direct"),
                 (
                     "get_runtime_status",

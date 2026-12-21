@@ -357,7 +357,14 @@ fn mcp_tools_list_payload_with_exposure(
     );
     specs
         .extend(stateless_advertised_operator_extension_descriptors_for_auth(stateless_2026, auth));
-    specs.retain(|spec| exposure.allows(&spec.name));
+    specs.retain(|spec| {
+        exposure.allows(&spec.name)
+            && (app_enabled
+                || !matches!(
+                    spec.name.as_str(),
+                    "present_pdf" | "present_docx" | "present_spreadsheet"
+                ))
+    });
 
     let mut tools = specs
         .into_iter()

@@ -1357,13 +1357,10 @@ fn list_tool_matches_feature(name: &str, feature: &str) -> bool {
     }
     match feature {
         "artifact" => category == TOOL_CATEGORY_ARTIFACT,
-        "artifact_upload" | "upload" => matches!(
-            name,
-            "begin_artifact_upload"
-                | "upload_artifact_chunk"
-                | "finish_artifact_upload"
-                | "abort_artifact_upload"
-        ),
+        // Only advertise the public Host-to-Project and caller-held write paths.
+        "artifact_upload" | "upload" => {
+            matches!(name, "import_host_files" | "save_project_artifact")
+        }
         "read" => {
             runtime_tool_metadata(name).effect.read_only_hint()
                 || name.starts_with("read_")

@@ -18,35 +18,32 @@ use webcodex_core::authority::SCOPE_JOB_DETACH;
 pub(super) const EXECUTION_DEFINITIONS: &[ToolDefinition] = &[
     require_all_scopes(
         permission_risk(
-            adaptive_runtime_direct(
-                model_spec(
-                    ToolDeclaration {
-                        name: "project_format",
-                        audit: super::ToolAuditPolicy::TYPED_CANONICAL,
-                        visibility: ModelVisible,
-                        category: TOOL_CATEGORY_EXECUTION,
-                        runner_capability: Some(super::RunnerCapabilityRequirement::ProjectFormat),
-                        provider_id: TOOL_PROVIDER_RUNNER,
-                        semantic: super::ToolSemanticContract { effect: super::ToolEffect::Mutate,
-                            risk: crate::metadata::ToolRisk::ProjectWrite,
-                            approval: super::ToolApprovalPolicy::Standard,
-                            idempotency: super::ToolIdempotency::NonIdempotent },
-                        required_scope: Some(crate::metadata::PROJECT_WRITE),
-                        requires_project: true,
-                        path_hint: NoPath,
-                        destructive: true,
-                        shell_like: true,
-                        session_evidence: super::ToolSessionEvidencePolicy::NONE,
-                    }.define(),
-                    "Intentionally format 1..8 ordered Project-relative source files under one Runner-resolved recipe root. Requires project:write, job:run and project_format_v1. Rust uses bounded Cargo edition and installed rustfmt stdin/stdout with skip_children; custom configuration and unsupported topology fail closed. Python uses bounded pyproject target-version and isolated Ruff stdin/stdout; extend configuration and unsupported topology fail closed. Go requires project_format_go_v1 and a local go.mod recipe marker; installed gofmt reads stdin with no flags, module loading or dependency validation. gofmt accepts full programs or native stdin fragments; formatting is not compilation. No workspace traversal, installs, package scripts, arbitrary flags or implied network permission. Candidate bytes stay private; Runner compares source and file identity before each guarded write. A multi-file write is not atomic: failure, cancellation, timeout, conflicting edits or a lost receipt can leave mutation unknown. Known state_changed comes only from the verified executor report, never exit status. One admitted Job owns every phase; retain and observe its exact continuation when pending or uncertain. Never automatically retry or redispatch. Review source before any new mutation. Formatting does not supply the edit_project_files receipt required by Code Mode dependent validation.",
-                ).with_discovery_keywords(&["format", "source", "code", "formatting", "格式化", "源码", "代码"]).with_execution(super::ToolExecutionContract::new(super::ToolExecutionForm::ProjectFormat,
-                    super::ToolExecutionLifetime::Runner, super::ToolExecutionStart::SyncFirst,
-                    super::ToolExecutionContinuation::ObserveJobs)),
-                93, super::ToolDirectReason::CoreWorkflow),
+            model_spec(
+                ToolDeclaration {
+                    name: "project_format",
+                    audit: super::ToolAuditPolicy::TYPED_CANONICAL,
+                    visibility: ModelVisible,
+                    category: TOOL_CATEGORY_EXECUTION,
+                    runner_capability: Some(super::RunnerCapabilityRequirement::ProjectFormat),
+                    provider_id: TOOL_PROVIDER_RUNNER,
+                    semantic: super::ToolSemanticContract { effect: super::ToolEffect::Mutate,
+                        risk: crate::metadata::ToolRisk::ProjectWrite,
+                        approval: super::ToolApprovalPolicy::Standard,
+                        idempotency: super::ToolIdempotency::NonIdempotent },
+                    required_scope: Some(crate::metadata::PROJECT_WRITE),
+                    requires_project: true,
+                    path_hint: NoPath,
+                    destructive: true,
+                    shell_like: true,
+                    session_evidence: super::ToolSessionEvidencePolicy::NONE,
+                }.define(),
+                "Intentionally format 1..8 ordered Project-relative source files under one Runner-resolved recipe root. Requires project:write, job:run and project_format_v1. Rust uses bounded Cargo edition and installed rustfmt stdin/stdout with skip_children; custom configuration and unsupported topology fail closed. Python uses bounded pyproject target-version and isolated Ruff stdin/stdout; extend configuration and unsupported topology fail closed. Go requires project_format_go_v1 and a local go.mod recipe marker; installed gofmt reads stdin with no flags, module loading or dependency validation. gofmt accepts full programs or native stdin fragments; formatting is not compilation. No workspace traversal, installs, package scripts, arbitrary flags or implied network permission. Candidate bytes stay private; Runner compares source and file identity before each guarded write. A multi-file write is not atomic: failure, cancellation, timeout, conflicting edits or a lost receipt can leave mutation unknown. Known state_changed comes only from the verified executor report, never exit status. One admitted Job owns every phase; retain and observe its exact continuation when pending or uncertain. Never automatically retry or redispatch. Review source before any new mutation. Formatting does not supply the edit_project_files receipt required by Code Mode dependent validation.",
+            ).with_discovery_keywords(&["format", "source", "code", "formatting", "格式化", "源码", "代码"]).with_execution(super::ToolExecutionContract::new(super::ToolExecutionForm::ProjectFormat,
+                super::ToolExecutionLifetime::Runner, super::ToolExecutionStart::SyncFirst,
+                super::ToolExecutionContinuation::ObserveJobs)),
             super::PERMISSION_RISK_WRITE),
         &[crate::metadata::PROJECT_WRITE, JOB_RUN]),
-    adaptive_runtime_direct(
-        model_spec(
+    model_spec(
         ToolDeclaration {
             name: "write_job_input",
             audit: super::ToolAuditPolicy::TYPED_CANONICAL,
@@ -64,9 +61,6 @@ pub(super) const EXECUTION_DEFINITIONS: &[ToolDefinition] = &[
             session_evidence: super::ToolSessionEvidencePolicy::NONE,
         }.define(),
         "Write bounded UTF-8 data or EOF to an existing run_process(interactive=true) Job. No new process, PTY, signal, stdin polling or automatic restart. Use one stable input_id per payload; exact same-id/same-data/close replay reconciles the retained receipt without resending, changed payload conflicts. Pending or uncertain delivery requires same-input reconciliation or observation, never a new id to retry. Written means OS pipe acceptance, not program consumption. At most 128 data writes per Job plus one empty EOF. New input is rejected while a write is pending or after closure; receipts are process-local and do not survive Runner replacement. Rechecks Job visibility, Project, Runner incarnation and capability; observe_jobs reads output and stop_job controls the process.",
-        ),
-        71,
-        super::ToolDirectReason::CoreWorkflow,
     ),
     adaptive_runtime_direct(
         model_spec(
@@ -102,45 +96,43 @@ pub(super) const EXECUTION_DEFINITIONS: &[ToolDefinition] = &[
         94,
         super::ToolDirectReason::CoreWorkflow,
     ),
-    adaptive_runtime_direct(
-        model_spec(
-            ToolDeclaration {
-                name: "run_process",
-                audit: super::ToolAuditPolicy::TYPED_CANONICAL
-                    .session_input(super::ToolAuditSessionInputPolicy::OmitTopLevel(&[
-                        "executable",
-                        "args",
-                        "stdin",
-                        "process_summary",
-                    ]))
-                    .execution(super::ToolAuditExecutionPolicy::DIRECT_ARGV_TEST_COUNTS),
-                visibility: ModelVisible,
-                category: TOOL_CATEGORY_EXECUTION,
-                runner_capability: Some(StructuredProcess),
-                provider_id: TOOL_PROVIDER_RUNNER,
-                semantic: super::ToolSemanticContract {
-                    effect: super::ToolEffect::Execute,
-                    risk: JobRun,
-                    approval: super::ToolApprovalPolicy::Standard,
-                    idempotency: super::ToolIdempotency::NonIdempotent,
-                },
-                required_scope: Some(JOB_RUN),
-                requires_project: true,
-                path_hint: NoPath,
-                destructive: true,
-                shell_like: true,
-                session_evidence: super::ToolSessionEvidencePolicy::NONE,
-            }.define(),
-            "Run native executable literal argv under Runner ownership; run_shell takes shell grammar, run_script program text. interactive=true: stdin pipe via keyed write_job_input, no PTY/SSH/initial stdin/structured validation evidence. Pending: retain returned Job/continuation; observe_jobs for Job recovery. Never redispatch pending or outcome_unknown; inspect existing execution. Runner replacement cannot inherit it.",        ).with_discovery_keywords(&["start", "run", "execute", "executable", "literal", "arguments", "argv", "program", "command", "启动", "运行", "执行", "程序", "字面量", "参数", "命令"])
-        .with_execution(super::ToolExecutionContract::new(
-            super::ToolExecutionForm::NativeArgv,
-            super::ToolExecutionLifetime::Runner,
-            super::ToolExecutionStart::SyncFirst,
-            super::ToolExecutionContinuation::ObserveJobs,
-        )),
-        70,
-        super::ToolDirectReason::CoreWorkflow,
-    ),
+    model_spec(
+        ToolDeclaration {
+            name: "run_process",
+            audit: super::ToolAuditPolicy::TYPED_CANONICAL
+                .session_input(super::ToolAuditSessionInputPolicy::OmitTopLevel(&[
+                    "executable",
+                    "args",
+                    "stdin",
+                    "process_summary",
+                ]))
+                .execution(super::ToolAuditExecutionPolicy::DIRECT_ARGV_TEST_COUNTS),
+            visibility: ModelVisible,
+            category: TOOL_CATEGORY_EXECUTION,
+            runner_capability: Some(StructuredProcess),
+            provider_id: TOOL_PROVIDER_RUNNER,
+            semantic: super::ToolSemanticContract {
+                effect: super::ToolEffect::Execute,
+                risk: JobRun,
+                approval: super::ToolApprovalPolicy::Standard,
+                idempotency: super::ToolIdempotency::NonIdempotent,
+            },
+            required_scope: Some(JOB_RUN),
+            requires_project: true,
+            path_hint: NoPath,
+            destructive: true,
+            shell_like: true,
+            session_evidence: super::ToolSessionEvidencePolicy::NONE,
+        }.define(),
+        "Run native executable literal argv under Runner ownership; run_shell takes shell grammar, run_script program text. interactive=true: stdin pipe via keyed write_job_input, no PTY/SSH/initial stdin/structured validation evidence. Pending: retain returned Job/continuation; observe_jobs for Job recovery. Never redispatch pending or outcome_unknown; inspect existing execution. Runner replacement cannot inherit it.",
+    )
+    .with_discovery_keywords(&["start", "run", "execute", "executable", "literal", "arguments", "argv", "program", "command", "启动", "运行", "执行", "程序", "字面量", "参数", "命令"])
+    .with_execution(super::ToolExecutionContract::new(
+        super::ToolExecutionForm::NativeArgv,
+        super::ToolExecutionLifetime::Runner,
+        super::ToolExecutionStart::SyncFirst,
+        super::ToolExecutionContinuation::ObserveJobs,
+    )),
     require_all_scopes(
         model_spec(
             ToolDeclaration {
@@ -463,38 +455,34 @@ pub(super) const EXECUTION_DEFINITIONS: &[ToolDefinition] = &[
         80,
         super::ToolDirectReason::CoreWorkflow,
     ),
-    adaptive_runtime_direct(
-        model_spec(
-            ToolDeclaration {
-                name: "wait_for_job_readiness",
-                audit: super::ToolAuditPolicy::TYPED_CANONICAL,
-                visibility: ModelVisible,
-                category: TOOL_CATEGORY_JOB,
-                runner_capability: None,
-                provider_id: TOOL_PROVIDER_NATIVE,
-                semantic: super::ToolSemanticContract {
-                    effect: super::ToolEffect::Observe,
-                    risk: Read,
-                    approval: super::ToolApprovalPolicy::None,
-                    idempotency: super::ToolIdempotency::PureRead,
-                },
-                required_scope: Some(RUNTIME_READ),
-                requires_project: false,
-                path_hint: NoPath,
-                destructive: false,
-                shell_like: false,
-                session_evidence: super::ToolSessionEvidencePolicy::NONE,
-            }.define()
-            .with_activity(
-                super::ToolActivityPresentation::Transport,
-                super::ToolActivityInteraction::Meaningful,
-            ).with_host_orchestration_hint(
-                super::ToolHostOrchestrationHint::sequential().with_native_batch_field("job_ids"),
-            ),
-            "Bounded current-turn join barrier for 1..8 exact authorized Jobs, 1..45s. any returns when one is terminal; all requires every target. Failure/lost/stopped/timeout are terminal-ready, not success; deadline may leave pending IDs. No logs, execution changes, durable state, retry authority or automatic next turn. Logs/details/recovery use observe_jobs.",
+    model_spec(
+        ToolDeclaration {
+            name: "wait_for_job_readiness",
+            audit: super::ToolAuditPolicy::TYPED_CANONICAL,
+            visibility: ModelVisible,
+            category: TOOL_CATEGORY_JOB,
+            runner_capability: None,
+            provider_id: TOOL_PROVIDER_NATIVE,
+            semantic: super::ToolSemanticContract {
+                effect: super::ToolEffect::Observe,
+                risk: Read,
+                approval: super::ToolApprovalPolicy::None,
+                idempotency: super::ToolIdempotency::PureRead,
+            },
+            required_scope: Some(RUNTIME_READ),
+            requires_project: false,
+            path_hint: NoPath,
+            destructive: false,
+            shell_like: false,
+            session_evidence: super::ToolSessionEvidencePolicy::NONE,
+        }.define()
+        .with_activity(
+            super::ToolActivityPresentation::Transport,
+            super::ToolActivityInteraction::Meaningful,
+        ).with_host_orchestration_hint(
+            super::ToolHostOrchestrationHint::sequential().with_native_batch_field("job_ids"),
         ),
-        77,
-        super::ToolDirectReason::CoreWorkflow,
+        "Bounded current-turn join barrier for 1..8 exact authorized Jobs, 1..45s. any returns when one is terminal; all requires every target. Failure/lost/stopped/timeout are terminal-ready, not success; deadline may leave pending IDs. No logs, execution changes, durable state, retry authority or automatic next turn. Logs/details/recovery use observe_jobs.",
     ),
     model_spec(
             ToolDeclaration {
@@ -527,7 +515,7 @@ pub(super) const EXECUTION_DEFINITIONS: &[ToolDefinition] = &[
 ];
 
 pub(super) const LISTING_DEFINITIONS: &[ToolDefinition] = &[
-    adaptive_runtime_direct(model_spec(
+    model_spec(
         ToolDeclaration {
             name: "list_jobs",
             audit: super::ToolAuditPolicy::TYPED_CANONICAL.session_input(
@@ -555,7 +543,7 @@ pub(super) const LISTING_DEFINITIONS: &[ToolDefinition] = &[
             super::ToolActivityInteraction::Meaningful,
         ),
         "Recovery and inventory primitive for caller-visible Jobs, not the normal continuation step. Exact project/session_id/status filters combine with AND before limit; no stdout/stderr bodies. Known Job: retain its identity/continuation and use observe_jobs for logs/details/recovery; do not list first or poll inventory.",
-    ).with_discovery_keywords(&["list", "background", "jobs", "tasks", "running", "列出", "后台", "作业", "任务", "运行"]), 79, super::ToolDirectReason::CoreWorkflow),
+    ).with_discovery_keywords(&["list", "background", "jobs", "tasks", "running", "列出", "后台", "作业", "任务", "运行"]),
     adaptive_runtime_direct(model_spec(
             ToolDeclaration {
                 name: "present_job_terminal_continuation",

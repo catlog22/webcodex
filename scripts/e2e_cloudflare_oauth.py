@@ -439,8 +439,13 @@ class Fixture(Smoke):
         marker = self.project_dir / "job-effects.txt"
         release = self.project_dir / "job-release"
         server_pid, runner_pid = self.server.pid, self.runner.pid
+        status, inventory = self.mcp(origin, access)
+        direct = {item["name"] for item in inventory.get("result", {}).get("tools", [])}
+        check(status == 200 and "call_runtime_tool" in direct, "public Job discovery failed")
         def tool(name, arguments):
-            status, reply = self.mcp(origin, access, "tools/call", {"name": name, "arguments": arguments})
+            params = ({"name": name, "arguments": arguments} if name in direct else
+                      {"name": "call_runtime_tool", "arguments": {"tool": name, "arguments": arguments}})
+            status, reply = self.mcp(origin, access, "tools/call", params)
             result = reply.get("result", {}).get("structuredContent", {})
             check(status == 200 and result.get("success") is True, f"public Job {name} failed")
             return result["output"]

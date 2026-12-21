@@ -16,7 +16,7 @@ pub(super) fn tool_descriptors() -> Vec<ToolDescriptor> {
         ),
         tool_descriptor(
             "run_skill_resource",
-            "Execute one supported scripts/*.py or scripts/*.sh resource from a trusted Runner-configured live Skill or Runner-installed managed Skill without exposing or retransmitting its source through model context. Configured Skills are live resources: expected_definition_revision fences the selected SKILL.md definition, but resource bytes are read at execution and are not package-revision-pinned; skill_sha256 reports the bytes actually executed. Managed installed Skills additionally require expected_package_revision to fence the immutable package. WebCodex selects the interpreter from the resource extension and callers supply only script arguments; project-content Skills are rejected.",
+            "Execute one supported scripts/*.py, scripts/*.sh, or scripts/*.{mjs,js,cjs} resource from a trusted Runner-configured live Skill or Runner-installed managed Skill without exposing or retransmitting its source through model context. Configured Skills are live resources: expected_definition_revision fences the selected SKILL.md definition, but resource bytes are read at execution and are not package-revision-pinned; skill_sha256 reports the bytes actually executed. Managed installed Skills additionally require expected_package_revision to fence the immutable package. WebCodex selects the interpreter from the resource extension and callers supply only script arguments; project-content Skills are rejected.",
         ),
         tool_descriptor(
             "list_skills",

@@ -2103,13 +2103,17 @@ async fn bounded_list_tools_hides_schemas_and_finds_artifact_upload_tools() {
     assert_eq!(bounded.output["truncated"], false);
     let tools = bounded.output["tools"].as_array().unwrap();
     let names = bounded.output["names"].as_array().unwrap();
+    assert_eq!(names.len(), 2);
+    for tool in ["import_host_files", "save_project_artifact"] {
+        assert!(names.iter().any(|name| name == tool), "missing {tool}");
+    }
     for tool in [
         "begin_artifact_upload",
         "upload_artifact_chunk",
         "finish_artifact_upload",
         "abort_artifact_upload",
     ] {
-        assert!(names.iter().any(|name| name == tool), "missing {tool}");
+        assert!(!names.iter().any(|name| name == tool), "exposed {tool}");
     }
     assert!(
         !names.iter().any(|name| name == "run_codex"),
@@ -2138,12 +2142,12 @@ async fn bounded_list_tools_limit_reports_truncation() {
             category: None,
             features: Some("artifact_upload".to_string()),
             summary_only: true,
-            limit: Some(2),
+            limit: Some(1),
         })
         .await;
     assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output["count"], 2);
-    assert_eq!(result.output["filtered_count"], 4);
+    assert_eq!(result.output["count"], 1);
+    assert_eq!(result.output["filtered_count"], 2);
     assert_eq!(result.output["truncated"], true);
 }
 

@@ -1031,7 +1031,7 @@ fn interactive_pipe_schema_is_opt_in_and_input_is_adaptive_direct() {
     let definition = crate::lookup_tool_definition("write_job_input").unwrap();
     assert!(!definition.effect_annotations().read_only_hint);
     assert!(definition.effect_annotations().idempotent_hint);
-    assert_eq!(definition.adaptive_runtime_direct_rank(), Some(71));
+    assert_eq!(definition.adaptive_runtime_direct_rank(), None);
     for field in [
         "command",
         "executable",
@@ -1696,6 +1696,34 @@ fn session_execution_context_parses_as_strongly_typed_replacement() {
         let error = ToolCall::from_tool_name("update_session_context", invalid).unwrap_err();
         assert!(error.contains("invalid arguments"));
     }
+
+    let evolve_missing_query = ToolCall::from_tool_name(
+        "read_evolve_knowledge",
+        json!({
+            "project": "agent:oe:demo",
+            "operation": {"action": "search_context"}
+        }),
+    )
+    .unwrap_err();
+    assert!(
+        evolve_missing_query.contains("for action='search_context'")
+            && evolve_missing_query.contains("required fields: [query]"),
+        "expected branch-specific self-healing hint, got: {evolve_missing_query}"
+    );
+
+    let evolve_unknown_action = ToolCall::from_tool_name(
+        "read_evolve_knowledge",
+        json!({
+            "project": "agent:oe:demo",
+            "operation": {"action": "not_a_real_action_secret"}
+        }),
+    )
+    .unwrap_err();
+    assert!(
+        evolve_unknown_action.contains("supported action values:")
+            && !evolve_unknown_action.contains("not_a_real_action_secret"),
+        "expected static action list without echoing untrusted value, got: {evolve_unknown_action}"
+    );
 }
 
 #[test]

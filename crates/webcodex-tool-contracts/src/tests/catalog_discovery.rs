@@ -38,16 +38,20 @@ fn model_tool_contracts_do_not_teach_retired_runner_as_agent_prose() {
 
 #[test]
 fn list_tools_schema_exposes_bounded_discovery_fields() {
-    let specs = registered_tool_specs();
-    let spec = spec_named(&specs, "list_tools");
-    let props = spec.input_schema["properties"].as_object().unwrap();
+    assert!(lookup_tool_definition("list_tools")
+        .unwrap()
+        .visibility
+        .is_model_hidden());
+    let input_schema = input_schema_for_tool("list_tools");
+    let props = input_schema["properties"].as_object().unwrap();
     assert_schema_fields!(
         props,
         "list_tools input schema",
         present: ["category", "features", "summary_only", "limit"]
     );
-    assert!(spec.input_schema["required"].as_array().unwrap().is_empty());
-    let output = spec.output_schema["properties"]["output"]["properties"]
+    assert!(input_schema["required"].as_array().unwrap().is_empty());
+    let output_schema = crate::registry::output_schema_for_tool("list_tools");
+    let output = output_schema["properties"]["output"]["properties"]
         .as_object()
         .unwrap();
     assert_schema_fields!(
@@ -379,6 +383,27 @@ fn edit_recommended_flow_converges_on_one_primary_editor() {
             "obsolete edit ritual returned: {guidance}"
         );
     }
+}
+
+#[test]
+fn evolve_workflow_recommended_flow_covers_knowledge_gate_and_dual_session_tools() {
+    let flow = TOOL_RECOMMENDED_FLOWS
+        .iter()
+        .find(|flow| flow.name == "evolve_workflow")
+        .expect("evolve_workflow recommended flow");
+    for tool in [
+        "work_on_project",
+        "read_evolve_knowledge",
+        "load_skill",
+        "run_process",
+        "manage_evolve_knowledge",
+    ] {
+        assert!(flow.tools.contains(&tool), "missing {tool}");
+    }
+    let guidance = format!("{}\n{}", flow.summary, flow.manifest_purpose).to_lowercase();
+    assert!(guidance.contains("session_status"));
+    assert!(guidance.contains("run_status"));
+    assert!(guidance.contains("closeout.db"));
 }
 
 #[test]
@@ -896,8 +921,7 @@ fn coding_intent_has_independent_ordered_canonical_selection_surface() {
         "finish_coding_task",
         "run_script",
         "cargo_fmt",
-        "find_definition",
-        "find_references",
+        "query_lsp",
     ] {
         assert!(coding.tools.contains(&required), "missing {required}");
     }

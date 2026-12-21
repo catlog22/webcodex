@@ -241,7 +241,6 @@ fn job_inventory_activity_is_sparse_but_observation_activity_is_required() {
 #[test]
 fn tool_specs_schema_spot_checks() {
     let cases: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
-        ("delete_project_files", vec!["project", "paths"], vec![]),
         ("restore_git_paths", vec!["project", "paths"], vec![]),
         ("discard_untracked", vec!["project", "paths"], vec![]),
         (

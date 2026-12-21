@@ -84,12 +84,14 @@ async fn complete_search(runtime: &ToolRuntime, client_id: &str, lines: &[usize]
 }
 
 fn validate_compound_schema(result: &ToolResult) {
-    let schema = crate::tool_runtime::registry::output_schema_for_tool("search_file_context");
-    crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
-        &serde_json::to_value(result).unwrap(),
-        &schema,
-    )
-    .unwrap();
+    for tool in ["search_file_context", "search_project_texts"] {
+        let schema = crate::tool_runtime::registry::output_schema_for_tool(tool);
+        crate::tool_runtime::startup_brief::validate_schema_instance_for_test(
+            &serde_json::to_value(result).unwrap(),
+            &schema,
+        )
+        .unwrap_or_else(|error| panic!("{tool} compound output schema rejected result: {error}"));
+    }
 }
 
 #[tokio::test]
@@ -229,6 +231,116 @@ async fn search_and_read_returns_one_source_block_for_overlapping_matches() {
         })
         .expect("compound inspection completion event");
     assert_eq!(finished.observed_paths, vec!["src/lib.rs"]);
+}
+
+#[tokio::test]
+async fn search_project_texts_compound_mode_executes_snapshot_fenced_reads_and_records_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = ToolRuntime::new_for_tests();
+    let client_id = "unified-search-compound-read";
+    let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
+    let session = runtime.sessions.start_session(Some(project.clone()), None);
+    let call = ToolCall::from_tool_name(
+        "search_project_texts",
+        json!({
+            "project": project,
+            "session_id": session.session_id,
+            "queries": [
+                {"pattern": "needle", "pattern_mode": "literal", "path": "src/lib.rs"}
+            ],
+            "read_before": 2,
+            "read_after": 2,
+            "max_reads": 4,
+            "with_line_numbers": true
+        }),
+    )
+    .unwrap();
+    let task = tokio::spawn({
+        let runtime = runtime.clone();
+        async move {
+            let auth = auth_context(None, true);
+            runtime.dispatch_with_auth(call, Some(&auth)).await
+        }
+    });
+    complete_search(&runtime, client_id, &[10]).await;
+    let request = wait_for_patch_agent_request(&runtime, client_id).await;
+    assert_eq!(request.start_line, Some(8));
+    assert_eq!(request.end_line, Some(12));
+    let content = (1..=20)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    complete_agent_ranged_file_read_request(&runtime, client_id, &request, &content).await;
+    let result = task.await.unwrap();
+    assert!(result.success, "{:?}", result.error);
+    assert_eq!(result.output["read_request_count"], 1);
+    assert_eq!(result.output["coalesced_read_count"], 1);
+    assert!(
+        result.output["reads"]["items"][0]["output"]["read_revision"]
+            .as_u64()
+            .is_some()
+    );
+    validate_compound_schema(&result);
+
+    let summary = runtime
+        .sessions
+        .summary(&session.session_id, Some(20))
+        .unwrap();
+    let finished = summary
+        .events
+        .iter()
+        .find(|event| {
+            event.kind == "tool_call_finished" && event.tool_name == "search_project_texts"
+        })
+        .expect("unified compound search_project_texts completion event");
+    assert_eq!(finished.observed_paths, vec!["src/lib.rs"]);
+}
+
+#[tokio::test]
+async fn compound_search_shares_small_budget_and_fences_the_next_read() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = ToolRuntime::new_for_tests();
+    let client_id = "compound-small-budget";
+    let project = register_runner_project_at_path(&runtime, client_id, "demo", root.path()).await;
+    let call = ToolCall::from_tool_name("search_project_texts", json!({
+        "project": project,
+        "queries":[{"pattern":"needle","path":"src/lib.rs"},{"pattern":"second","path":"src/lib.rs"}],
+        "max_reads": 2, "max_result_bytes": 8192
+    })).unwrap();
+    let task = tokio::spawn({
+        let runtime = runtime.clone();
+        async move {
+            let auth = auth_context(None, true);
+            runtime.dispatch_with_auth(call, Some(&auth)).await
+        }
+    });
+    complete_search(&runtime, client_id, &[1]).await;
+    complete_search(&runtime, client_id, &[12]).await;
+    let request = wait_for_patch_agent_request(&runtime, client_id).await;
+    let content = format!("{}\n", "x".repeat(512)).repeat(60);
+    complete_agent_ranged_file_read_request(&runtime, client_id, &request, &content).await;
+    let result = task.await.unwrap();
+    assert!(result.success, "{:?}", result.error);
+    assert!(crate::json_measurement::serialized_json_len(&result).unwrap() <= 8192);
+    assert_eq!(
+        result.output["search"]["items"].as_array().unwrap().len(),
+        2
+    );
+    let reads = &result.output["reads"];
+    assert_eq!(reads["output_truncated"], true);
+    let returned = &reads["items"][0]["output"];
+    let next = &reads["suggested_call"]["arguments"];
+    assert_eq!(next["project"], project);
+    assert!(returned["read_revision"].is_number());
+    assert_eq!(
+        next["items"][0]["expected_read_revision"],
+        returned["read_revision"]
+    );
+    assert_eq!(
+        next["items"][0]["start_line"],
+        returned["end_line"].as_u64().unwrap() + 1
+    );
+    ToolCall::from_tool_name("read_files", next.clone()).unwrap();
+    validate_compound_schema(&result);
 }
 
 #[tokio::test]

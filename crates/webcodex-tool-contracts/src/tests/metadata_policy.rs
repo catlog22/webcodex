@@ -128,8 +128,6 @@ fn tool_specs_annotations_are_canonical_semantic_projections() {
         "save_project_artifact",
         "import_host_files",
         "transfer_project_artifact",
-        "finish_artifact_upload",
-        "abort_artifact_upload",
         "assign_agent_task",
         "reconcile_agent_task_coding_run",
         "heartbeat_agent_task_attempt",
@@ -160,8 +158,6 @@ fn tool_specs_annotations_are_canonical_semantic_projections() {
         #[cfg(feature = "workspace-checkpoints")]
         "create_workspace_checkpoint",
         "commit_git_paths",
-        "begin_artifact_upload",
-        "upload_artifact_chunk",
         "save_computer_snapshot",
         "start_agent_task_attempt",
         "create_conversation",
@@ -214,7 +210,7 @@ fn tool_specs_annotations_are_canonical_semantic_projections() {
         true
     );
     assert_eq!(
-        spec_named(&specs, "delete_project_files").annotations["destructiveHint"],
+        crate::registry::tool_annotations("delete_project_files")["destructiveHint"],
         true
     );
 }

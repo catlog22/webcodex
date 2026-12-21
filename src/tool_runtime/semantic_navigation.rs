@@ -23,23 +23,9 @@ const RUST_LANGUAGE: &str = "rust";
 const RUST_ANALYZER_SERVER: &str = "rust-analyzer";
 const GO_LANGUAGE: &str = "go";
 const GOPLS_SERVER: &str = "gopls";
-const SEMANTIC_NAVIGATION_TOOLS: [&str; 7] = [
-    "get_lsp_status",
-    "list_document_symbols",
-    "find_definition",
-    "find_references",
-    "read_document_diagnostics",
-    "read_symbol_hover",
-    "list_workspace_symbols",
-];
-const SEMANTIC_NAVIGATION_PREFERRED_FLOW: [&str; 6] = [
-    "list_document_symbols",
-    "find_definition",
-    "find_references",
-    "read_symbol_hover",
-    "read_files",
-    "search_project_texts",
-];
+const SEMANTIC_NAVIGATION_TOOLS: [&str; 1] = ["query_lsp"];
+const SEMANTIC_NAVIGATION_PREFERRED_FLOW: [&str; 3] =
+    ["query_lsp", "read_files", "search_project_texts"];
 const RUST_SEMANTIC_NAVIGATION_LIMITATIONS: [&str; 5] = [
     "rust_only",
     "read_only",

@@ -697,12 +697,7 @@ mod tests {
         {
             collect_suggested_call_targets(&spec.output_schema, &mut targets);
         }
-        for expected in [
-            "list_runners",
-            "read_git_log",
-            "read_project_artifact_chunk",
-            "list_skill_versions",
-        ] {
+        for expected in ["list_runners", "read_git_log", "list_skill_versions"] {
             assert!(
                 targets.contains(expected),
                 "formal SuggestedToolCall discovery missed representative target {expected}: {targets:?}"
@@ -719,8 +714,11 @@ mod tests {
 
         assert_eq!(
             adaptive_runtime_tool_invocation_route("read_session_discussion_summary"),
-            (TOOL_SURFACE_AVAILABILITY_DIRECT, None),
-            "session_hint.suggested_next_tool remains a non-parser-ready direct-only hint"
+            (
+                TOOL_SURFACE_AVAILABILITY_GATEWAY,
+                Some(ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME)
+            ),
+            "read_session_discussion_summary routes via the Adaptive gateway"
         );
         assert_eq!(
             adaptive_runtime_tool_invocation_route("apply_patch"),
@@ -745,11 +743,7 @@ mod tests {
                 "read_git_log",
                 json!({"project": "demo", "head_commit": "0123456789012345678901234567890123456789", "limit": 20, "skip": 20}),
             ),
-            (
-                "read_project_artifact_chunk",
-                "read_project_artifact_chunk",
-                json!({"project": "demo", "path": "out.bin", "encoding": "base64", "offset": 65536, "length": 65536, "expected_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
-            ),
+            ("cargo_test", "list_jobs", json!({"project": "demo"})),
             (
                 "install_skill",
                 "list_skill_versions",
@@ -764,7 +758,10 @@ mod tests {
                 "representative edge {source_tool}->{target_tool} should remain Adaptive gateway-routed"
             );
             let canonical_schema = webcodex_tool_contracts::output_schema_for_tool(source_tool);
-            let follow_up_kind = if matches!(source_tool, "work_on_project" | "install_skill") {
+            let follow_up_kind = if matches!(
+                source_tool,
+                "work_on_project" | "install_skill" | "cargo_test"
+            ) {
                 "fallback_recovery"
             } else {
                 "mechanically_followable"

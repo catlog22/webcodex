@@ -751,13 +751,13 @@ async fn http_edit_project_files_and_process_failures_preserve_canonical_output(
     ] {
         let mut baseline = None;
         for client in ["generic-test-client", "openai-mcp"] {
+            let params = if tool == "run_process" {
+                adaptive_runtime_gateway_params(tool, arguments.clone())
+            } else {
+                json!({"name": tool, "arguments": arguments})
+            };
             let (response, ()) = tokio::join!(
-                http_call(
-                    &service,
-                    json!({"name": tool, "arguments": arguments}),
-                    client_meta(client, "2"),
-                    true
-                ),
+                http_call(&service, params, client_meta(client, "2"), true),
                 complete_failure_request(&runtime, tool),
             );
             let (status, mut body) = response;
@@ -849,11 +849,14 @@ async fn http_mcp_execution_compaction_keeps_sparse_serialization() {
             http_request(
                 &service,
                 "tools/call",
-                json!({"name":tool, "arguments": if tool == "run_process" {
-                    json!({"project":"agent:failure-runner:probe", "executable":"probe", "args":[], "timeout_secs":30, "sync_wait_secs":30})
+                if tool == "run_process" {
+                    adaptive_runtime_gateway_params(
+                        tool,
+                        json!({"project":"agent:failure-runner:probe", "executable":"probe", "args":[], "timeout_secs":30, "sync_wait_secs":30}),
+                    )
                 } else {
-                    json!({"project":"agent:failure-runner:probe", "command":"printf witness", "timeout_secs":30, "sync_wait_secs":30})
-                }}),
+                    json!({"name":tool, "arguments":json!({"project":"agent:failure-runner:probe", "command":"printf witness", "timeout_secs":30, "sync_wait_secs":30})})
+                },
                 Some(ua),
                 ua != "Google",
             ),
@@ -887,7 +890,7 @@ async fn http_mcp_execution_control_direct_gateway_success_and_failure() {
             ));
             let runner = async {
                 let request = wait_for_failure_request(&runtime).await;
-                assert_eq!(request.kind, "run_process");
+                assert_eq!(request.kind, "run_script");
                 runtime
                     .runner_registry
                     .complete(RunnerResultPayload {
@@ -911,12 +914,12 @@ async fn http_mcp_execution_control_direct_gateway_success_and_failure() {
                     .await
                     .unwrap();
             };
-            let arguments = json!({"project":"agent:failure-runner:probe","executable":"probe",
-                "args":[],"timeout_secs":30,"sync_wait_secs":30});
+            let arguments = json!({"project":"agent:failure-runner:probe","language":"python",
+                "script":"print('probe')","timeout_secs":30,"sync_wait_secs":30});
             let mut params = if gateway {
-                adaptive_runtime_gateway_params("run_process", arguments)
+                adaptive_runtime_gateway_params("run_script", arguments)
             } else {
-                json!({"name":"run_process","arguments":arguments})
+                json!({"name":"run_script","arguments":arguments})
             };
             params["arguments"]["_wc"] = json!({"compact_execution":true});
             let ((status, body), ()) = tokio::join!(

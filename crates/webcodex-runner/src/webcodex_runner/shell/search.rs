@@ -43,6 +43,12 @@ pub(super) fn resolve_windows_internal_posix_interpreter(
                 candidates.push(parent.join("bash.exe"));
                 if let Some(root) = parent.parent() {
                     candidates.push(root.join("usr").join("bin").join("bash.exe"));
+                    // Git for Windows often resolves `mingw64\bin\git.exe` or `usr\bin\git.exe`;
+                    // its sibling `bin\bash.exe` / `usr\bin\bash.exe` lives one level higher.
+                    if let Some(install_root) = root.parent() {
+                        candidates.push(install_root.join("bin").join("bash.exe"));
+                        candidates.push(install_root.join("usr").join("bin").join("bash.exe"));
+                    }
                 }
             }
         }
@@ -77,6 +83,41 @@ pub(super) fn resolve_windows_internal_posix_interpreter(
             )
         {
             return Ok(resolved.into_os_string());
+        }
+    }
+
+    // Standard Git for Windows installation fallbacks only when neither `shell.env`
+    // nor a prepared shell profile explicitly overrides `PATH`.
+    let has_explicit_path_override = shell
+        .env
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("PATH"))
+        || profile.is_some();
+    if !has_explicit_path_override {
+        let mut standard_roots = vec![
+            PathBuf::from(r"C:\Program Files\Git"),
+            PathBuf::from(r"C:\Program Files (x86)\Git"),
+        ];
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            standard_roots.push(PathBuf::from(local_app_data).join("Programs").join("Git"));
+        }
+        for root in standard_roots {
+            for candidate in [
+                root.join("bin").join("bash.exe"),
+                root.join("usr").join("bin").join("bash.exe"),
+            ] {
+                if is_windows_wsl_bash_launcher(&candidate) {
+                    continue;
+                }
+                if let Some(crate::webcodex_runner::util::ResolvedProgram::Native(resolved)) =
+                    crate::webcodex_runner::util::resolve_program_in_path(
+                        &candidate.to_string_lossy(),
+                        OsStr::new(""),
+                    )
+                {
+                    return Ok(resolved.into_os_string());
+                }
+            }
         }
     }
 

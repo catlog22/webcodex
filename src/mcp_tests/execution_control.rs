@@ -76,7 +76,7 @@ async fn execution_control_schema_exposes_opt_in_and_validates_both_result_views
         panic!()
     };
     let tools = body["result"]["tools"].as_array().unwrap();
-    for name in ["run_process", "run_script", "run_shell", "observe_jobs"] {
+    for name in ["run_shell", "observe_jobs"] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         assert_eq!(
             tool["inputSchema"]["properties"]["_wc"]["properties"]["compact_execution"]["type"],
@@ -199,14 +199,17 @@ async fn execution_control_observe_direct_gateway_preserves_job_and_diagnostics(
     assert_eq!(items[0]["execution"]["outcome"], "passed");
     assert_eq!(items[1]["execution"]["outcome"], "unknown");
     assert_eq!(items[1]["details"]["error_kind"], "unknown_job");
-    assert_eq!(items[1]["details"]["suggested_call"]["tool"], "list_jobs");
+    assert_eq!(
+        items[1]["details"]["suggested_call"]["tool"],
+        "call_runtime_tool"
+    );
     assert_eq!(
         items[1]["details"]["suggested_call"]["follow_up_kind"],
         "fallback_recovery"
     );
     assert_eq!(
         items[1]["details"]["suggested_call"]["arguments"],
-        json!({})
+        json!({"tool": "list_jobs", "arguments": {}})
     );
     // Presentation never starts a second command.
     assert!(runtime

@@ -49,9 +49,10 @@ class InteractiveSmoke(Smoke):
         self.rpc_id += 1
         response=self.post("/mcp",{"jsonrpc":"2.0","id":self.rpc_id,"method":"tools/list","params":{}},token)
         names={tool.get("name") for tool in response.get("result",{}).get("tools",[])}
-        check({"run_process","write_job_input","read_files","edit_project_files","observe_jobs","wait_for_job_readiness","call_runtime_tool"} <= names,
+        self.job_direct_names = names
+        check({"read_files","edit_project_files","observe_jobs","search_project_texts","call_runtime_tool"} <= names,
               "fresh stateless tool inventory is missing a core callable")
-        check(not names.intersection({"runtime_status", "tool_manifest", "job_write_input", "project_artifact"}),
+        check(not names.intersection({"runtime_status", "tool_manifest", "job_write_input", "project_artifact", "search_file_context"}),
               "retired v0.4 name reappeared in live MCP discovery")
         for old in ["runtime_status", "tool_manifest", "job_write_input"]:
             self.rpc_id += 1
@@ -68,7 +69,9 @@ class InteractiveSmoke(Smoke):
             except HTTPError as error: code=error.code; error.close()
             check(code==404, f"retired HTTP adapter still mounted: {path}, status={code}")
 
-    def raw_tool(self, name, args, token, *, direct=False):
+    def raw_tool(self, name, args, token, *, direct=None):
+        if direct is None:
+            direct = name in self.job_direct_names
         self.rpc_id += 1
         args=dict(args); invocation=args.pop("_wc",None)
         params = {"name": name, "arguments": args} if direct else {
@@ -81,7 +84,7 @@ class InteractiveSmoke(Smoke):
         check(isinstance(result.get("structuredContent"), dict), f"{name}: no structured result; fields={list(reply)}; protocol_error={str(reply.get('error',''))[:500]}")
         return result
 
-    def call(self, name, args, token=None, *, direct=False, success=True):
+    def call(self, name, args, token=None, *, direct=None, success=True):
         result = self.raw_tool(name, args, token or self.owner, direct=direct)["structuredContent"]
         check(result.get("success") is success,
               f"{name}: success mismatch; kind={result.get('output',{}).get('error_kind')}; message={str(result.get('error',''))[:200]}")
@@ -105,7 +108,7 @@ class InteractiveSmoke(Smoke):
         return item
 
     def terminal(self, job):
-        result = self.call("wait_for_job_readiness", {"job_ids":[job],"mode":"all","wait_secs":30}, direct=True)
+        result = self.call("wait_for_job_readiness", {"job_ids":[job],"mode":"all","wait_secs":30})
         check(not result.get("pending_job_ids"), "fixture Job did not terminate by its deadline")
         item = self.observe(job)
         check(item.get("terminal") is True,"terminal readiness must identify original Job")
@@ -114,14 +117,14 @@ class InteractiveSmoke(Smoke):
     def start_pipe(self, program, timeout=30):
         output = self.call("run_process", {"project":self.project_ref,"session_id":self.session_ref,
             "interactive":True,"executable":sys.executable,"args":["-u","-c",program],
-            "timeout_secs":timeout}, direct=True)
+            "timeout_secs":timeout})
         check(output.get("execution_state")=="pending" and output.get("interactive") is True,
               "interactive initiation was flattened into ordinary command completion")
         job = output.get("job_id") or output.get("continuation",{}).get("arguments",{}).get("items",[{}])[0].get("job_id")
         check(isinstance(job,str),"public Job identity missing")
         return job
 
-    def write(self, job, key, data="", close=False, *, success=True, project=None, token=None, direct=True):
+    def write(self, job, key, data="", close=False, *, success=True, project=None, token=None, direct=None):
         return self.call("write_job_input", {"project":project or self.project_ref,"job_id":job,
             "input_id":key,"data":data,"close":close}, token, direct=direct, success=success)
 
@@ -163,12 +166,14 @@ class InteractiveSmoke(Smoke):
             {"kind":"edit","path":path,"expected_read_revision":float(rev),"edits":[{"kind":"replace_exact","old_text":"before","new_text":"after"}]}
             for path,rev in zip(["one.txt","two.txt"],revisions)]},direct=True)
         check(changed.get("changed") is True,"batched edit effect lost")
-        after=self.call("read_files",args) # same full contract through gateway
+        after=self.call("read_files",args,direct=False) # same full contract through gateway
         check(all("after" in item["output"]["text"] for item in after["items"]),"fresh read mismatch")
         self.call("edit_project_files",{"project":self.project_ref,"changes":[{"kind":"edit","path":"one.txt",
             "expected_read_revision":revisions[0],"edits":[{"kind":"replace_exact","old_text":"after","new_text":"stale"}]}]},direct=True,success=False)
         check((self.project_dir/"one.txt").read_text()=="after one\n","stale edit wrote data")
-        self.call("search_file_context",{"project":self.project_ref,"query":{"pattern":"after","path":"one.txt","pattern_mode":"literal"}},direct=True)
+        compound=self.call("search_project_texts",{"project":self.project_ref,
+            "queries":[{"pattern":"after","path":"one.txt","pattern_mode":"literal"}],"max_reads":1},direct=True)
+        check("after one" in compound["reads"]["items"][0]["output"]["text"], "compound read lost matching source")
         # A generated 1x1 PNG is only a local binary fixture, never transferred as
         # model-authored Base64. Verify MCP image delivery bytes in the client.
         def chunk(kind,data):return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data)&0xffffffff)
@@ -183,7 +188,7 @@ class InteractiveSmoke(Smoke):
         program="import sys; from pathlib import Path; print('ready>', end='', flush=True)\nfor line in sys.stdin:\n with open('received.txt','a',encoding='utf-8') as f: f.write(line)\n print('echo:'+line,end='',flush=True)\nprint('eof',flush=True)"
         job=self.start_pipe(program,90);self.ready_prompt(job)
         first=self.write(job,"one","你好\n");check(first["state"]=="written","small write not acknowledged")
-        check(self.write(job,"one","你好\n",direct=False)==first,"gateway fallback changed retained receipt")
+        check(self.write(job,"one","你好\n",direct=False)==first,"gateway replay changed retained receipt")
         conflict=self.write(job,"one","different\n",success=False)
         check(conflict.get("error_kind")=="job_input_conflict","changed id did not conflict")
         self.write(job,"wrong-project","forbidden",project="agent:input-runner:other",success=False)

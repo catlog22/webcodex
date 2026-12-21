@@ -2,9 +2,8 @@ use super::*;
 
 #[test]
 fn read_project_artifact_uses_only_canonical_length_bound() {
-    let specs = registered_tool_specs();
-    let spec = spec_named(&specs, "read_project_artifact_chunk");
-    let props = spec.input_schema["properties"].as_object().unwrap();
+    let input_schema = input_schema_for_tool("read_project_artifact_chunk");
+    let props = input_schema["properties"].as_object().unwrap();
     assert!(props.contains_key("length"));
     assert_eq!(props["length"]["maximum"], 65536);
     let expected_sha256 = &props["expected_sha256"];
@@ -20,35 +19,28 @@ fn read_project_artifact_uses_only_canonical_length_bound() {
 
 #[test]
 fn read_project_artifact_metadata_schema_exposes_allow_missing() {
-    let specs = registered_tool_specs();
-    let spec = spec_named(&specs, "read_project_artifact_metadata");
-    let props = spec.input_schema["properties"].as_object().unwrap();
+    let input_schema = input_schema_for_tool("read_project_artifact_metadata");
+    let props = input_schema["properties"].as_object().unwrap();
     assert!(props.contains_key("allow_missing"));
-    assert!(
-        spec.description.contains("allow_missing=true")
-            && spec.description.contains("exists=false"),
-        "description should explain successful missing assertions: {}",
-        spec.description
-    );
+    assert!(lookup_tool_definition("read_project_artifact_metadata")
+        .unwrap()
+        .visibility
+        .is_model_hidden());
 }
 
 #[test]
 fn artifact_upload_followup_descriptions_explain_required_path_binding() {
-    let specs = registered_tool_specs();
     for name in [
         "upload_artifact_chunk",
         "finish_artifact_upload",
         "abort_artifact_upload",
     ] {
-        let spec = spec_named(&specs, name);
-        assert!(
-            spec.description.contains("path is required")
-                && spec.description.contains("begin_artifact_upload")
-                && spec.description.contains("binds upload_id"),
-            "{name}: {}",
-            spec.description
-        );
-        let path_desc = spec.input_schema["properties"]["path"]["description"]
+        assert!(lookup_tool_definition(name)
+            .unwrap()
+            .visibility
+            .is_model_hidden());
+        let input_schema = input_schema_for_tool(name);
+        let path_desc = input_schema["properties"]["path"]["description"]
             .as_str()
             .unwrap();
         assert!(

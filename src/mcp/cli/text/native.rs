@@ -425,7 +425,8 @@ pub(super) fn render(tool: &str, success: bool, error: &str, value: &Value) -> O
             | "edit_project_files"
             | "read_workspace_changes"
             | "search_project_texts"
-    ) {
+    ) || (tool == "search_project_texts" && value.get("search").is_some())
+    {
         return None;
     }
     let mut text = String::new();

@@ -1,4 +1,4 @@
-use super::ToolVisibility::ModelVisible;
+use super::ToolVisibility::{ModelHidden, ModelVisible};
 use super::{
     adaptive_runtime_direct, control_def, model_spec, ToolDefinition, TOOL_CATEGORY_PROJECT,
     TOOL_CATEGORY_RUNTIME,
@@ -81,22 +81,19 @@ pub(super) const DEFINITIONS: &[ToolDefinition] = &[
         ),
         "Register an existing directory, including a non-Git or ad-hoc workspace, as a Project on one Runner. Successful onboarding returns the canonical Runtime Project id and a Server-issued project_ref when a stable root identity is available. Use this when the directory already exists; policy still bounds allowed paths.",
     ).with_discovery_keywords(&["register", "existing", "project", "directory", "注册", "现有", "项目", "目录"]),
-    model_spec(
-        control_def(
-            "unregister_project",
-            super::ToolAuditPolicy::TYPED_CANONICAL,
-            ModelVisible,
-            TOOL_CATEGORY_PROJECT,
-            super::ToolSemanticContract {
-                effect: super::ToolEffect::Mutate,
-                risk: ProjectWrite,
-                approval: super::ToolApprovalPolicy::Standard,
-                idempotency: super::ToolIdempotency::NonIdempotent,
-            },
-            Some(PROJECT_WRITE),
-            true,
-        ),
-        "Unregister one exact Runner project using the revision from list_projects. Removes registration only; never deletes source, worktree, or branch. Re-list after an indeterminate outcome.",
+    control_def(
+        "unregister_project",
+        super::ToolAuditPolicy::TYPED_CANONICAL,
+        ModelHidden,
+        TOOL_CATEGORY_PROJECT,
+        super::ToolSemanticContract {
+            effect: super::ToolEffect::Mutate,
+            risk: ProjectWrite,
+            approval: super::ToolApprovalPolicy::Standard,
+            idempotency: super::ToolIdempotency::NonIdempotent,
+        },
+        Some(PROJECT_WRITE),
+        true,
     ),
     model_spec(
         control_def(

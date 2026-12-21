@@ -441,7 +441,8 @@ impl AuthorizedDispatch<'_, '_> {
             | ToolCall::WorkspaceSymbols { .. }
             | ToolCall::GotoDefinition { .. }
             | ToolCall::FindReferences { .. }
-            | ToolCall::CallHierarchy { .. }) => runtime.dispatch_lsp_tool(call).await,
+            | ToolCall::CallHierarchy { .. }
+            | ToolCall::QueryLsp(..)) => runtime.dispatch_lsp_tool(call).await,
         }
     }
 }

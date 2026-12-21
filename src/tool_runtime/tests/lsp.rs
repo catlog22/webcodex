@@ -67,8 +67,30 @@ fn lsp_tools_are_registered_read_only_and_not_shell_like() {
             crate::tool_runtime::metadata::PROJECT_READ
         )
     );
+    let unified = lookup_tool_definition("query_lsp").expect("query_lsp");
+    assert_eq!(unified.category, TOOL_CATEGORY_LSP);
+    assert_eq!(
+        unified.metadata.effect,
+        crate::tool_runtime::metadata::ToolEffect::Observe
+    );
+    assert!(!unified.metadata.destructive);
+    assert!(!unified.metadata.shell_like);
+    assert_eq!(
+        unified.runner_capability,
+        Some(RunnerCapabilityRequirement::OwnerOnly)
+    );
+    assert_eq!(
+        unified.metadata.authority,
+        crate::tool_runtime::metadata::ToolAuthorityPolicy::Require(
+            crate::tool_runtime::metadata::PROJECT_READ
+        )
+    );
     let names: Vec<_> = model_visible_tool_definitions().map(|d| d.name).collect();
-    for name in [
+    assert!(
+        names.contains(&"query_lsp"),
+        "missing query_lsp in known tools"
+    );
+    for hidden_legacy in [
         "get_lsp_status",
         "list_document_symbols",
         "read_document_diagnostics",
@@ -78,7 +100,10 @@ fn lsp_tools_are_registered_read_only_and_not_shell_like() {
         "find_references",
         "read_call_hierarchy",
     ] {
-        assert!(names.contains(&name), "missing {name} in known tools");
+        assert!(
+            !names.contains(&hidden_legacy),
+            "{hidden_legacy} should be consolidated behind query_lsp"
+        );
     }
 }
 
@@ -109,34 +134,82 @@ fn typed_lsp_session_audit_keeps_paths_but_never_symbol_queries() {
         !symbols.to_string().contains("PRIVATE_SYMBOL_QUERY"),
         "workspace symbol query must not enter the session ledger"
     );
+
+    let unified_def = ToolCall::QueryLsp(webcodex_tool_contracts::LspQueryToolCall::Definition {
+        project: "agent:test:demo".to_string(),
+        path: "src/caller.rs".to_string(),
+        line: 4,
+        column: 8,
+        limit: Some(20),
+        session_id: Some("wc_sess_test".to_string()),
+    })
+    .session_log_arguments();
+    assert_eq!(unified_def["action"], "definition");
+    assert_eq!(unified_def["path"], "src/caller.rs");
+    assert_eq!(unified_def["line"], 4);
+    assert_eq!(unified_def["column"], 8);
+
+    let unified_symbols = ToolCall::QueryLsp(
+        webcodex_tool_contracts::LspQueryToolCall::WorkspaceSymbols {
+            project: "agent:test:demo".to_string(),
+            query: "PRIVATE_SYMBOL_QUERY".to_string(),
+            limit: Some(10),
+            session_id: Some("wc_sess_test".to_string()),
+        },
+    )
+    .session_log_arguments();
+    assert_eq!(unified_symbols["action"], "workspace_symbols");
+    assert_eq!(unified_symbols["query_present"], true);
+    assert!(
+        !unified_symbols.to_string().contains("PRIVATE_SYMBOL_QUERY"),
+        "query_lsp workspace symbol query must not enter the session ledger"
+    );
 }
 
 #[test]
 fn lsp_input_schemas_have_required_bounds() {
     use crate::tool_runtime::registry::registered_tool_specs;
     let specs = registered_tool_specs();
-    let by_name: std::collections::HashMap<_, _> =
-        specs.into_iter().map(|s| (s.name.clone(), s)).collect();
+    let query_lsp = specs
+        .into_iter()
+        .find(|s| s.name == "query_lsp")
+        .expect("query_lsp spec");
+    let variants = query_lsp.input_schema["oneOf"]
+        .as_array()
+        .expect("query_lsp oneOf");
+    let variant = |action: &str| -> &Value {
+        variants
+            .iter()
+            .find(|entry| {
+                entry["properties"]["action"]["const"] == action
+                    || entry["properties"]["action"]["enum"] == json!([action])
+            })
+            .unwrap_or_else(|| panic!("missing query_lsp action variant {action}"))
+    };
 
-    let status = &by_name["get_lsp_status"].input_schema;
-    assert_eq!(status["required"], json!(["project"]));
+    let status = variant("status");
+    assert_eq!(status["required"], json!(["action", "project"]));
     assert_eq!(status["additionalProperties"], false);
 
-    let symbols = &by_name["list_document_symbols"].input_schema;
-    assert_eq!(symbols["required"], json!(["project", "path"]));
+    let symbols = variant("document_symbols");
+    assert_eq!(symbols["required"], json!(["action", "project", "path"]));
     assert!(symbols["properties"]["limit"].get("maximum").is_none());
     assert_eq!(symbols["additionalProperties"], false);
 
-    let diagnostics = &by_name["read_document_diagnostics"].input_schema;
-    assert_eq!(diagnostics["required"], json!(["project", "path"]));
+    let diagnostics = variant("diagnostics");
+    assert_eq!(
+        diagnostics["required"],
+        json!(["action", "project", "path"])
+    );
     assert_eq!(diagnostics["properties"]["limit"]["minimum"], 1);
     assert!(diagnostics["properties"]["limit"].get("maximum").is_none());
     assert_eq!(diagnostics["properties"]["limit"]["default"], 100);
     assert_eq!(diagnostics["additionalProperties"], false);
-    let hierarchy = &by_name["read_call_hierarchy"].input_schema;
+
+    let hierarchy = variant("call_hierarchy");
     assert_eq!(
         hierarchy["required"],
-        json!(["project", "path", "line", "column"])
+        json!(["action", "project", "path", "line", "column"])
     );
     assert_eq!(
         hierarchy["properties"]["direction"]["enum"],
@@ -146,8 +219,8 @@ fn lsp_input_schemas_have_required_bounds() {
     assert_eq!(hierarchy["properties"]["limit"]["minimum"], 1);
     assert!(hierarchy["properties"]["limit"].get("maximum").is_none());
     assert_eq!(hierarchy["additionalProperties"], false);
-    let diagnostics_output = &by_name["read_document_diagnostics"].output_schema;
-    let output_properties = &diagnostics_output["properties"]["output"]["properties"];
+
+    let output_properties = &query_lsp.output_schema["properties"]["output"]["properties"];
     for field in [
         "project",
         "path",
@@ -164,7 +237,7 @@ fn lsp_input_schemas_have_required_bounds() {
     ] {
         assert!(
             output_properties.get(field).is_some(),
-            "diagnostics output schema missing {field}"
+            "query_lsp output schema missing {field}"
         );
     }
     assert!(output_properties.get("fresh").is_none());
@@ -177,47 +250,40 @@ fn lsp_input_schemas_have_required_bounds() {
         .get("relatedInformation")
         .is_none());
 
-    let hover = &by_name["read_symbol_hover"].input_schema;
+    let hover = variant("hover");
     assert_eq!(
         hover["required"],
-        json!(["project", "path", "line", "column"])
+        json!(["action", "project", "path", "line", "column"])
     );
     assert_eq!(hover["properties"]["line"]["minimum"], 1);
     assert_eq!(hover["properties"]["column"]["minimum"], 1);
     assert_eq!(hover["additionalProperties"], false);
-    let hover_output =
-        &by_name["read_symbol_hover"].output_schema["properties"]["output"]["properties"];
     assert_eq!(
-        hover_output["hover"]["anyOf"][0]["properties"]["value"]["maxLength"],
+        output_properties["hover"]["anyOf"][0]["properties"]["value"]["maxLength"],
         16384
     );
 
-    let workspace = &by_name["list_workspace_symbols"].input_schema;
-    assert_eq!(workspace["required"], json!(["project", "query"]));
+    let workspace = variant("workspace_symbols");
+    assert_eq!(workspace["required"], json!(["action", "project", "query"]));
     assert_eq!(workspace["properties"]["query"]["minLength"], 1);
     assert_eq!(workspace["properties"]["query"]["maxLength"], 200);
     assert_eq!(workspace["properties"]["limit"]["default"], 50);
     assert!(workspace["properties"]["limit"].get("maximum").is_none());
     assert_eq!(workspace["additionalProperties"], false);
-    let workspace_item = &by_name["list_workspace_symbols"].output_schema["properties"]["output"]
-        ["properties"]["symbols"]["items"];
-    assert_eq!(workspace_item["additionalProperties"], false);
-    assert!(workspace_item["properties"].get("uri").is_none());
-    assert!(workspace_item["properties"].get("data").is_none());
 
-    let goto = &by_name["find_definition"].input_schema;
+    let goto = variant("definition");
     assert_eq!(
         goto["required"],
-        json!(["project", "path", "line", "column"])
+        json!(["action", "project", "path", "line", "column"])
     );
     assert_eq!(goto["properties"]["line"]["minimum"], 1);
     assert_eq!(goto["properties"]["column"]["minimum"], 1);
     assert!(goto["properties"]["limit"].get("maximum").is_none());
 
-    let refs = &by_name["find_references"].input_schema;
+    let refs = variant("references");
     assert_eq!(
         refs["required"],
-        json!(["project", "path", "line", "column"])
+        json!(["action", "project", "path", "line", "column"])
     );
     assert_eq!(refs["properties"]["include_declaration"]["default"], true);
     assert!(refs["properties"]["limit"].get("maximum").is_none());

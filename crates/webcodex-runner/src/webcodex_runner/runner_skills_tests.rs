@@ -471,6 +471,20 @@ fn interpreter_argv_binds_python_file_and_shell_zero_to_runner_owned_target() {
         shell[0].1[0..3],
         ["-c", SHELL_SKILL_WRAPPER, "/trusted/skill/scripts/probe.sh"]
     );
+
+    let mut node_request = execution_request(
+        &configured,
+        "scripts/ui-search.mjs",
+        "console.log(process.argv.slice(2));\n",
+    );
+    node_request.args = vec!["--query".to_string(), "ledger".to_string()];
+    let node_candidates =
+        skill_execution_candidates(&node_request, "/trusted/skill/scripts/ui-search.mjs").unwrap();
+    assert_eq!(node_candidates[0].0, "node");
+    assert_eq!(
+        node_candidates[0].1,
+        ["/trusted/skill/scripts/ui-search.mjs", "--query", "ledger"]
+    );
 }
 
 #[test]

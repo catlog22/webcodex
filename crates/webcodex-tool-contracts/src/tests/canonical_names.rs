@@ -73,6 +73,7 @@ fn canonical_operation_names_are_unique_verb_first_and_route_independent() {
         "register_",
         "unregister_",
         "search_",
+        "query_",
         "run_",
         "execute_",
         "write_",
@@ -208,8 +209,8 @@ fn retired_v04_tool_names_are_not_admitted_or_reused_for_other_operations() {
     }
     let input = lookup_tool_definition("write_job_input").unwrap();
     assert!(
-        input.adaptive_runtime_direct.is_some(),
-        "input's Direct policy must survive the rename"
+        input.adaptive_runtime_direct.is_none(),
+        "write_job_input routes via adaptive gateway alongside run_process"
     );
     assert!(!input.effect_annotations().read_only_hint);
     assert!(input.effect_annotations().idempotent_hint);

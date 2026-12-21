@@ -184,7 +184,7 @@ fn description(name: &str) -> Option<&'static str> {
         "observe_jobs" => Some("Read/wait for owned Jobs; never rerun commands to observe. wait_secs waits for wake_on (default terminal); change/meaningful_change need a token. Reuse opaque tokens unchanged for latest incremental logs; page=true recovers forward. Follow continuations on the same Job. Terminal is not success or permission to replay uncertain effects."),
         "read_files" => Some("Read bounded UTF-8 ranges within the Project, with read_revision for edits. Follow returned revision-fenced pages for omitted content; stale revisions require a fresh read. Partial failures remain per file."),
         "edit_project_files" => Some("Transactional file changes within the Project; one change per file. Default edit uses exact old_text/new_text. Unique matches may omit revision; write/delete/rename and advanced positional/bulk edits require expected_read_revision from read_files. Supplied revisions always fence stale content. Ambiguity writes nothing; stale: reread. Unknown effects: inspect before writing. Advanced options: read_tool_manifest."),
-        "search_project_texts" => Some("Search text within the Project; regex by default, literal for exact text. Returns bounded matches/context, filenames or counts. Protected paths stay excluded. Follow returned continuations; partial/failed searches do not prove absence. Advanced options: read_tool_manifest."),
+        "search_project_texts" => Some("Search text within the Project; regex by default, literal for exact text. Returns bounded matches/context, filenames or counts, with optional one-call match-context reads. Protected paths stay excluded. Follow returned continuations; partial/failed searches do not prove absence. Advanced options: read_tool_manifest."),
         "read_tool_manifest" => Some("Discover admitted tools by query/category/intent, or get the full contract and callable route with tool_name. Discovery grants no authority and executes no work. Advanced canonical fields also work on direct calls."),
         "list_projects" => Some("List authorized Projects to select a target when no default is configured. Use the returned project_ref or full id. Filters precede paging; follow next_offset. Discovery grants no authority."),
         "call_runtime_tool" => Some("Call an admitted tool with its full read_tool_manifest contract. Same authorization, permissions, capabilities and effect checks as direct calls. Workflow, communication, Apps and _wc are unavailable. Never replay uncertain effects."),
@@ -193,6 +193,17 @@ fn description(name: &str) -> Option<&'static str> {
 }
 
 pub(super) const MANIFEST_DEFAULT_LIMIT: usize = 20;
+
+// Tagged action branches describe the same invocation as the root.
+// Never project the contents of a nested user argument as an invocation.
+fn for_each_argument_schema(schema: &mut Value, project: &mut impl FnMut(&mut Value)) {
+    project(schema);
+    if let Some(branches) = schema.get_mut("oneOf").and_then(Value::as_array_mut) {
+        for branch in branches {
+            for_each_argument_schema(branch, project);
+        }
+    }
+}
 
 /// CLI contract differences, shared by direct selection and full manifests.
 /// These schemas are presentation copies, never input validators.
@@ -203,22 +214,24 @@ fn project_cli_schema(name: &str, schema: &mut Value) {
             schema["properties"][key] = canonical["properties"][key].clone();
         }
     }
-    if let Some(properties) = schema["properties"].as_object_mut() {
-        for key in ["session_id", "session_event_limit"] {
-            properties.remove(key);
-        }
-        if name == "run_shell" {
-            for key in ["purpose", "assertion_name", "result_expectation"] {
+    for_each_argument_schema(schema, &mut |schema| {
+        if let Some(properties) = schema["properties"].as_object_mut() {
+            for key in ["session_id", "session_event_limit"] {
                 properties.remove(key);
             }
+            if name == "run_shell" {
+                for key in ["purpose", "assertion_name", "result_expectation"] {
+                    properties.remove(key);
+                }
+            }
+            if name == "stop_job" {
+                properties.remove("confirm");
+            }
+            if let Some(project) = properties.get_mut("project") {
+                project["description"] = json!("Exact Project ref or full id.");
+            }
         }
-        if name == "stop_job" {
-            properties.remove("confirm");
-        }
-        if let Some(project) = properties.get_mut("project") {
-            project["description"] = json!("Exact Project ref or full id.");
-        }
-    }
+    });
     if name == "run_shell" {
         schema["properties"]["timeout_secs"]["default"] = json!(DEFAULT_COMMAND_TIMEOUT_SECS);
         schema["properties"]["timeout_secs"]["description"] = json!(
@@ -312,6 +325,7 @@ fn project_direct_schema(name: &str, schema: &mut Value) {
                 json!("Read forward from token; default reads latest incremental tail.");
         }
         "search_project_texts" => {
+            retain_properties(schema, &["project", "queries", "max_result_bytes"]);
             let query = &mut schema["properties"]["queries"]["items"];
             retain_properties(
                 query,
@@ -384,13 +398,15 @@ pub(super) fn project_default_schema(tool: &str, schema: &mut Value) {
     if !project_can_default(tool) {
         return;
     }
-    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
-        required.retain(|key| key != "project");
-    }
-    if let Some(property) = schema.pointer_mut("/properties/project") {
-        property["description"] =
-            json!("Exact Project ref or full id; omit for configured default.");
-    }
+    for_each_argument_schema(schema, &mut |schema| {
+        if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+            required.retain(|key| key != "project");
+        }
+        if let Some(property) = schema.pointer_mut("/properties/project") {
+            property["description"] =
+                json!("Exact Project ref or full id; omit for configured default.");
+        }
+    });
 }
 
 pub(super) fn project_manifest(

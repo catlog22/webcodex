@@ -1004,10 +1004,8 @@ fn adaptive_runtime_direct_declarations_are_visible_ranked_and_unique() {
     for (name, expected_rank) in [
         ("import_host_files", 55),
         ("inspect_project_artifact", 56),
-        ("write_job_input", 71),
         ("run_script", 74),
         ("run_shell", 75),
-        ("list_jobs", 79),
         ("observe_jobs", 80),
         ("project_build", 94),
         ("project_validate", 95),
@@ -1024,6 +1022,14 @@ fn adaptive_runtime_direct_declarations_are_visible_ranked_and_unique() {
     }
 
     for name in [
+        "read_session_discussion_summary",
+        "load_skill",
+        "query_lsp",
+        "run_process",
+        "write_job_input",
+        "wait_for_job_readiness",
+        "list_jobs",
+        "project_format",
         "read_workspace_changes",
         "read_session_handoff",
         "run_skill_resource",
@@ -1040,11 +1046,6 @@ fn adaptive_runtime_direct_declarations_are_visible_ranked_and_unique() {
         "get_session_shell_status",
         "close_session_shell",
         "save_project_artifact",
-        "read_project_artifact_chunk",
-        "begin_artifact_upload",
-        "upload_artifact_chunk",
-        "finish_artifact_upload",
-        "abort_artifact_upload",
         "cargo_check",
         "cargo_test",
         "go_test",
@@ -1060,10 +1061,7 @@ fn adaptive_runtime_direct_declarations_are_visible_ranked_and_unique() {
         );
     }
 
-    for (name, expected_rank, expected_authority) in [
-        ("read_session_discussion_summary", 15, RUNTIME_READ),
-        ("review_changes", 120, PROJECT_READ),
-    ] {
+    for (name, expected_rank, expected_authority) in [("review_changes", 120, PROJECT_READ)] {
         let definition = derived
             .iter()
             .copied()
@@ -1459,7 +1457,7 @@ fn readiness_tool_is_sequential_outer_only() {
         definition.host_orchestration.native_batch_field,
         Some("job_ids")
     );
-    assert!(is_adaptive_runtime_direct_tool(name));
+    assert!(!is_adaptive_runtime_direct_tool(name));
     assert!(!runtime_tool_supports_passive_job_attention(name));
     let specs = registered_tool_specs();
     let spec = spec_named(&specs, name);

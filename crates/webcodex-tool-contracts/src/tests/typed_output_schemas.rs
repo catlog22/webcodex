@@ -352,6 +352,13 @@ fn lsp_registered_output_schemas_accept_canonical_typed_results() {
         call_site_ranges_omitted: 0,
     };
     assert_registered_schema_accepts("read_call_hierarchy", true, &call_hierarchy);
+    assert_registered_schema_accepts("query_lsp", true, &status);
+    assert_registered_schema_accepts("query_lsp", true, &symbols);
+    assert_registered_schema_accepts("query_lsp", true, &diagnostics);
+    assert_registered_schema_accepts("query_lsp", true, &hover);
+    assert_registered_schema_accepts("query_lsp", true, &workspace);
+    assert_registered_schema_accepts("query_lsp", true, &locations);
+    assert_registered_schema_accepts("query_lsp", true, &call_hierarchy);
 }
 
 #[test]

@@ -61,7 +61,7 @@ pub(super) static DIRECT: GuidanceContributor = GuidanceContributor {
         "Text source edits: read_files → edit_project_files with its read_revision fence; use exact edits for unique text and replace_range for deterministic whole-line rewrites. Review with review_changes when Git review is useful.",
         "binary files: artifact import/export or transfer_project_artifact; never rename or transform binaries via text edits. Use run_script/Python for computations; independently verify generated/report outputs.",
         "Never use scripts to bypass edit_project_files revision fences, rollback, or sensitive-path policy.",
-        "Coalesce: read_files(items), search_project_texts(queries), search_file_context, project_validate with scope.packages, one edit_project_files batch. Keep result-dependent operations sequential. Avoid ritual turns.",
+        "Coalesce: read_files(items), search_project_texts(queries, optional max_reads/read_before/read_after), project_validate with scope.packages, one edit_project_files batch. Keep result-dependent operations sequential. Avoid ritual turns.",
         "Simple observation: direct primitive. Batch predetermined independent observations; fixed read-only CLI: run_shell with exit checks. One literal command: run_process.",
         "Known target: bounded targeted reads. Broad discovery: small files/count search then targeted reads. Avoid ritual turns.",
     ],
@@ -72,7 +72,7 @@ pub(super) static HOST_BATCHING: GuidanceContributor = GuidanceContributor {
     items: &[
         "Host-native Code Mode is model guidance only: no new authority/effects/retry/idempotency; does not require WebCodex nested Code Mode. Host support is not verified by WebCodex; emit compact evidence. Forward nonempty session_attention/operator_messages/peer_messages/job_attention in text(...) output; never drop.",
         "Same-kind: batch read_files(items), search_project_texts(queries), project_validate with scope.packages, or one edit_project_files batch; do not Promise.all same-kind micro-calls. Read-only CLI: one bounded run_shell with exit checks, no effects. Never per-Job waits, Promise.race, or automatic redispatch.",
-        "Independent cross-tool read-only observations: native batches first; then Promise.allSettled for partial evidence or Promise.all for all-or-nothing. Prefer search_file_context for search→read; keep mechanically determined dependent chains in one Host cell. Never use observe_jobs heartbeat polling.",
+        "Independent cross-tool read-only observations: native batches first; then Promise.allSettled for partial evidence or Promise.all for all-or-nothing. Prefer search_project_texts with max_reads for search→read; keep mechanically determined dependent chains in one Host cell. Never use observe_jobs heartbeat polling.",
     ],
 };
 
@@ -91,7 +91,7 @@ pub(super) static HOST_CONTINUATION: GuidanceContributor = GuidanceContributor {
 pub(super) static CODE_MODE: GuidanceContributor = GuidanceContributor {
     target: GuidanceTarget::Strategy(CodingGuidanceProfile::CodeMode),
     items: &[
-        "For one simple observation use a direct primitive; do not wrap it in Code Mode. If one bounded search will immediately inspect its matches, prefer direct search_file_context. Native commands and structured tools are first-class; choose the simplest sufficient primitive. Narrow broad discovery before targeted reads.",
+        "For one simple observation use a direct primitive; do not wrap it in Code Mode. If one bounded search will immediately inspect its matches, prefer direct search_project_texts with max_reads. Native commands and structured tools are first-class; choose the simplest sufficient primitive. Narrow broad discovery before targeted reads.",
         "Prefer read-only execute_code_mode for multi-step related search/read observations, cross-file/module investigation, or synthesis of independent observations when it reduces outer model round trips. Three or more related observations is a soft heuristic, never a correctness rule.",
         "Keep adaptive follow-up inside one cell: search, inspect result, dependent read, inspect, further search, compact final projection. Dependent calls remain sequential inside the cell; they need not cross model turns.",
         "Plan each cell as a small dependency DAG: use Promise.all for independent observations and keep true dependencies sequential. Prefer a native batch shape (read_files items, search_project_texts queries) over same-kind calls. Use JavaScript for branching/cross-tool composition, not avoidable micro-calls.",

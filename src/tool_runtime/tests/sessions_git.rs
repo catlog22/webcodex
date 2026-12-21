@@ -92,8 +92,8 @@ async fn git_log_parses_commits() {
         }
     });
     let req = wait_for_patch_agent_request(&runtime, "git-log-parse").await;
-    assert!(req.command.contains("git log"));
-    assert!(req.command.contains("-n 21"));
+    assert_internal_posix_script_contains(&req, "git log");
+    assert_internal_posix_script_contains(&req, "-n 21");
     complete_patch_agent_request(&runtime, "git-log-parse", &req.request_id, 0, &stdout, "").await;
     let result = task.await.unwrap();
 
@@ -155,8 +155,8 @@ async fn git_log_limit_and_skip_returns_second_recent_and_truncated() {
         }
     });
     let req = wait_for_patch_agent_request(&runtime, "git-log-page").await;
-    assert!(req.command.contains("-n 2"));
-    assert!(req.command.contains("--skip 1"));
+    assert_internal_posix_script_contains(&req, "-n 2");
+    assert_internal_posix_script_contains(&req, "--skip 1");
     complete_patch_agent_request(&runtime, "git-log-page", &req.request_id, 0, &stdout, "").await;
     let result = task.await.unwrap();
 
@@ -216,8 +216,8 @@ async fn run_git_log_page_with_stdout(
         }
     });
     let request = wait_for_patch_agent_request(&runtime, client_id).await;
-    assert!(request.command.contains(&format!("-n {}", limit + 1)));
-    assert!(request.command.contains(&format!("--skip {skip}")));
+    assert_internal_posix_script_contains(&request, &format!("-n {}", limit + 1));
+    assert_internal_posix_script_contains(&request, &format!("--skip {skip}"));
     complete_patch_agent_request(&runtime, client_id, &request.request_id, 0, &stdout, "").await;
     task.await.unwrap()
 }
@@ -247,15 +247,11 @@ async fn run_git_log_tool_call_with_stdout(
         }
     });
     let request = wait_for_patch_agent_request(&runtime, client_id).await;
+    assert_internal_posix_script_contains(&request, expected_head);
     assert!(
-        request.command.contains(expected_head),
+        !request.script.as_ref().unwrap().script.contains("HEAD^{commit}"),
         "{}",
-        request.command
-    );
-    assert!(
-        !request.command.contains("HEAD^{commit}"),
-        "{}",
-        request.command
+        request.script.as_ref().unwrap().script
     );
     complete_patch_agent_request(&runtime, client_id, &request.request_id, 0, &stdout, "").await;
     task.await.unwrap()
@@ -442,8 +438,8 @@ async fn git_log_missing_exact_snapshot_fails_closed_without_head_fallback() {
         }
     });
     let request = wait_for_patch_agent_request(&runtime, "git-log-missing-snapshot").await;
-    assert!(request.command.contains(&missing));
-    assert!(!request.command.contains("HEAD^{commit}"));
+    assert_internal_posix_script_contains(&request, &missing);
+    assert!(!request.script.as_ref().unwrap().script.contains("HEAD^{commit}"));
     complete_patch_agent_request(
         &runtime,
         "git-log-missing-snapshot",
@@ -633,4 +629,51 @@ async fn git_log_read_only_session_allowed_and_recorded() {
     assert!(event.read_like);
     assert!(event.git_like);
     assert!(!event.write_like);
+}
+
+#[tokio::test]
+async fn git_log_prefers_internal_posix_script_when_runner_supports_it() {
+    let client_id = "git-log-internal-posix";
+    let runtime = runtime_with_agent_project(client_id);
+    register_agent(
+        &runtime,
+        client_id,
+        None,
+        RunnerCapabilities {
+            git: true,
+            shell: true,
+            internal_posix_script: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let stdout = format!(
+        "{}\u{1f}1111111\u{1f}HEAD -> main\u{1f}Ada\u{1f}ada@example.com\u{1f}2026-12-21T00:00:00Z\u{1f}feat: posix route\u{1e}__WEBCODEX_GIT_LOG_HEAD__={}\u{1e}",
+        "1".repeat(40),
+        "1".repeat(40),
+    );
+    let task = tokio::spawn({
+        let runtime = runtime.clone();
+        async move {
+            let bootstrap = auth_context(None, true);
+            runtime
+                .dispatch_with_auth(
+                    ToolCall::GitLog {
+                        project: "agent-proj".to_string(),
+                        head_commit: None,
+                        limit: Some(5),
+                        skip: Some(0),
+                        session_id: None,
+                    },
+                    Some(&bootstrap),
+                )
+                .await
+        }
+    });
+    let req = wait_for_patch_agent_request(&runtime, client_id).await;
+    assert_eq!(req.kind, "run_internal_posix_script");
+    complete_patch_agent_request(&runtime, client_id, &req.request_id, 0, &stdout, "").await;
+    let result = task.await.unwrap();
+    assert!(result.success, "{:?}", result.error);
+    assert_eq!(result.output["count"], 1);
 }

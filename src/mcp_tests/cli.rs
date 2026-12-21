@@ -718,9 +718,32 @@ async fn cli_scope_and_protocol_capability_checks_still_apply() {
 }
 
 #[test]
+fn cli_lsp_manifest_matches_the_effective_project_and_session_policy() {
+    for default in [false, true] {
+        let mut result = ToolResult::ok(json!({
+            "name": "query_lsp",
+            "input_schema": webcodex_tool_contracts::input_schema_for_tool("query_lsp")
+        }));
+        crate::mcp::cli::project_manifest(&mut result, default);
+        let schema = &result.output["input_schema"];
+        let branches = schema["oneOf"].as_array().unwrap();
+        assert_eq!(branches.len(), 8);
+        for entry in std::iter::once(schema).chain(branches) {
+            assert!(entry["properties"].get("session_id").is_none());
+            let required = entry["required"].as_array().unwrap();
+            assert_eq!(required.iter().any(|key| key == "project"), !default);
+            assert!(required.iter().any(|key| key == "action"));
+        }
+        let mut args = json!({"action":"status"});
+        crate::mcp::cli::apply_default_project("query_lsp", &mut args, default.then_some("demo"));
+        assert_eq!(args.get("project").is_some(), default);
+    }
+}
+
+#[test]
 fn cli_manifest_routes_match_the_advertised_surface() {
     for (name, mode) in [
-        ("find_definition", "gateway"),
+        ("query_lsp", "gateway"),
         ("list_project_tracked_files", "gateway"),
         ("list_project_files", "gateway"),
         ("read_workspace_changes", "gateway"),
@@ -767,7 +790,7 @@ async fn cli_manifest_text_is_bounded_and_exact_schema_remains_complete() {
     let (_, exact) = post_cli(
         &service,
         "tools/call",
-        json!({"name":"read_tool_manifest","arguments":{"tool_name":"search_file_context"}}),
+        json!({"name":"read_tool_manifest","arguments":{"tool_name":"search_project_texts"}}),
         true,
     )
     .await;
@@ -779,9 +802,10 @@ async fn cli_manifest_text_is_bounded_and_exact_schema_remains_complete() {
     let schema: Value = serde_json::from_str(line).unwrap();
     assert!(schema["properties"].get("query").is_none());
     assert!(schema["properties"]["queries"]["items"]["properties"]["pattern"].is_object());
+    assert!(schema["properties"]["max_reads"].is_object());
     assert!(rendered.contains("authority:"));
     assert!(rendered.contains("route:"));
-    assert!(rendered.contains("preserving per-query batch failures"));
+    assert!(rendered.contains("optional one-call match-context reads"));
 }
 
 #[tokio::test]

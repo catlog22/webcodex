@@ -593,34 +593,30 @@ pub(super) const DEFINITIONS: &[ToolDefinition] = &[
         ),
         PERMISSION_RISK_WRITE,
     )),
-    adaptive_runtime_direct(
-        requires_explicit_business_session(model_spec(
-            control_def(
-                "read_session_discussion_summary",
-                super::ToolAuditPolicy::typed_fields(&[
-                    super::ToolAuditResultField::value("success"),
-                    super::ToolAuditResultField::value("session_id"),
-                    super::ToolAuditResultField::value("counts"),
-                    super::ToolAuditResultField::array_len("open_todo_count", "open_todos"),
-                    super::ToolAuditResultField::array_len("recent_answer_count", "recent_answers"),
-                    super::ToolAuditResultField::array_len("recent_completion_count", "recent_completions"),
-                ]),
-                ModelVisible,
-                TOOL_CATEGORY_SESSION,
-                super::ToolSemanticContract {
-                    effect: super::ToolEffect::Observe,
-                    risk: Read,
-                    approval: super::ToolApprovalPolicy::None,
-                    idempotency: super::ToolIdempotency::PureRead,
-                },
-                Some(RUNTIME_READ),
-                false,
-            ),
+    requires_explicit_business_session(model_spec(
+        control_def(
+            "read_session_discussion_summary",
+            super::ToolAuditPolicy::typed_fields(&[
+                super::ToolAuditResultField::value("success"),
+                super::ToolAuditResultField::value("session_id"),
+                super::ToolAuditResultField::value("counts"),
+                super::ToolAuditResultField::array_len("open_todo_count", "open_todos"),
+                super::ToolAuditResultField::array_len("recent_answer_count", "recent_answers"),
+                super::ToolAuditResultField::array_len("recent_completion_count", "recent_completions"),
+            ]),
+            ModelVisible,
+            TOOL_CATEGORY_SESSION,
+            super::ToolSemanticContract {
+                effect: super::ToolEffect::Observe,
+                risk: Read,
+                approval: super::ToolApprovalPolicy::None,
+                idempotency: super::ToolIdempotency::PureRead,
+            },
+            Some(RUNTIME_READ),
+            false,
+        ),
         "Return a bounded structured aggregate of session-local discussion from the recorded session ledger. Does not call an LLM or generate natural-language summaries.",
-        )),
-        15,
-        super::ToolDirectReason::CoreWorkflow,
-    ),
+    )),
     requires_explicit_business_session(model_spec(
             control_def(
                 "read_session_handoff",

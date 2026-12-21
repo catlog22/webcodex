@@ -92,10 +92,10 @@ fn scenarios() -> Vec<(&'static str, Vec<Step>)> {
                     &["src/sum.rs"],
                 ),
                 step(
-                    "search_file_context",
+                    "search_project_texts",
                     json!({"project":project,"queries":[{"pattern":"fn sum","pattern_mode":"literal"}],"max_reads":1}),
                     true,
-                    json!({"search":{"items":[{"index":0,"output":{"matches":[{"path":"src/sum.rs","line":1,"preview":"fn sum() {}"}]}}]},"reads":{"items":[{"index":0,"path":"src/sum.rs","output":{"text":"fn sum() {}","read_revision":9}}]}}),
+                    json!({"project":project,"search":{"items":[{"index":0,"output":{"matches":[{"path":"src/sum.rs","line":1,"preview":"fn sum() {}"}]}}]},"reads":{"items":[{"index":0,"path":"src/sum.rs","output":{"text":"fn sum() {}","read_revision":9}}]},"read_request_count":1}),
                     &["src/sum.rs", "fn sum()", "read_revision", "9"],
                 ),
             ],

@@ -49,7 +49,8 @@ pub(in crate::mcp) fn project_response(tool: Option<&str>, body: &mut Value) {
             if !success
                 && matches!(
                     tool,
-                    "get_lsp_status"
+                    "query_lsp"
+                        | "get_lsp_status"
                         | "list_document_symbols"
                         | "read_document_diagnostics"
                         | "read_symbol_hover"
@@ -71,6 +72,19 @@ pub(in crate::mcp) fn project_response(tool: Option<&str>, body: &mut Value) {
         }
         match tool {
             "read_tool_manifest" if success => render_manifest(&mut text, output),
+            "query_lsp" if success => {
+                if output.get("locations").is_some_and(Value::is_array) {
+                    compact::locations(&mut text, output);
+                } else if output.get("query").is_some()
+                    && output.get("symbols").is_some_and(Value::is_array)
+                {
+                    compact::workspace_symbols(&mut text, output);
+                } else if output.get("symbols").is_some_and(Value::is_array) {
+                    compact::symbols(&mut text, output);
+                } else {
+                    render_fields(&mut text, &output);
+                }
+            }
             "find_definition" | "find_references" if success => {
                 compact::locations(&mut text, output)
             }
@@ -83,8 +97,9 @@ pub(in crate::mcp) fn project_response(tool: Option<&str>, body: &mut Value) {
             "list_workspace_symbols" if success => compact::workspace_symbols(&mut text, output),
             "run_job" if success => compact::execution(&mut text, output),
             "wait_for_job_readiness" => compact::jobs(&mut text, output),
-            "search_project_texts" => render_search_batch(&mut text, output),
-            "search_file_context" => {
+            // Native rendering handled ordinary batches. A failed compound
+            // search still carries per-query diagnostics even without reads.
+            "search_project_texts" | "search_file_context" => {
                 if let Some(fields) = output.as_object_mut() {
                     if let Some(search) = fields.remove("search") {
                         render_search_batch(&mut text, search);

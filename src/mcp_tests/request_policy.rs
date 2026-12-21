@@ -379,9 +379,25 @@ async fn request_policy_pending_wait_and_terminal_observe_keep_one_execution_wit
         db,
         runtime.clone(),
     ));
-    let started = post(&service, "tools/call", json!({"name":"run_process", "arguments":{
-        "project":"agent:request-policy:demo", "executable":"probe", "args":["hello"], "timeout_secs":60
-    }}), Some("host_code_mode"), Some("6")).await;
+    let started = post(
+        &service,
+        "tools/call",
+        json!({
+            "name": "call_runtime_tool",
+            "arguments": {
+                "tool": "run_process",
+                "arguments": {
+                    "project": "agent:request-policy:demo",
+                    "executable": "probe",
+                    "args": ["hello"],
+                    "timeout_secs": 60
+                }
+            }
+        }),
+        Some("host_code_mode"),
+        Some("6"),
+    )
+    .await;
     assert_eq!(started.0, StatusCode::OK, "{}", started.1);
     let output = &started.1["result"]["structuredContent"]["output"];
     assert_eq!(output["execution_state"], "pending");
@@ -413,9 +429,17 @@ async fn request_policy_pending_wait_and_terminal_observe_keep_one_execution_wit
     let joined = post(
         &service,
         "tools/call",
-        json!({"name":"wait_for_job_readiness", "arguments":{
-            "job_ids":[job], "mode":"all", "wait_secs":45
-        }}),
+        json!({
+            "name": "call_runtime_tool",
+            "arguments": {
+                "tool": "wait_for_job_readiness",
+                "arguments": {
+                    "job_ids": [job],
+                    "mode": "all",
+                    "wait_secs": 45
+                }
+            }
+        }),
         Some("direct"),
         Some("6"),
     )
@@ -490,10 +514,10 @@ async fn client_contract_published_coding_primitives_and_manifest_routes_agree()
         assert!(!tools.iter().any(|tool| tool["name"] == "apply_text_edits"));
         for (name, read_only) in [
             ("read_files", true),
-            ("search_file_context", true),
-            ("wait_for_job_readiness", true),
+            ("search_project_texts", true),
+            ("observe_jobs", true),
             ("edit_project_files", false),
-            ("run_process", false),
+            ("run_shell", false),
         ] {
             let spec = tools
                 .iter()

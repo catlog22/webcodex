@@ -762,15 +762,16 @@ fn computer_suggested_recovery_schema() -> Value {
             ),
             suggested_tool_call_schema(
                 webcodex_core::runtime_contract::GeneratedFollowUpKind::FallbackRecovery,
-                "read_project_artifact_metadata",
+                "inspect_project_artifact",
                 json!({
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
                         "project": {"type": "string", "minLength": 1},
-                        "path": {"type": "string", "minLength": 1, "maxLength": 4096}
+                        "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+                        "action": {"type": "string", "const": "metadata"}
                     },
-                    "required": ["project", "path"]
+                    "required": ["project", "path", "action"]
                 }),
                 "Parser-ready advisory artifact reconciliation using only the exact project/path already owned by the snapshot-save request. It grants no authority."
             )
@@ -786,7 +787,7 @@ fn apply_computer_recovery_contract(schema: &mut Value) {
         "reconcile_with".to_string(),
         json!({
             "type": "string",
-            "enum": ["observe_computer", "read_project_artifact_metadata"],
+            "enum": ["observe_computer", "inspect_project_artifact"],
             "description": "Non-actionable recovery family hint used only when a complete safe invocation cannot be proven. It is not execution authority."
         }),
     );

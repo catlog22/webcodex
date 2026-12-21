@@ -426,7 +426,7 @@ async fn oauth2_adaptive_gateway_preserves_canonical_target_scope_errors() {
         json!({
             "name": crate::mcp::tools::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME,
             "arguments": {
-                "tool": "list_tools",
+                "tool": "list_runners",
                 "arguments": {"summary_only": true, "limit": 1}
             }
         }),
@@ -438,10 +438,6 @@ async fn oauth2_adaptive_gateway_preserves_canonical_target_scope_errors() {
         "authorized gateway dispatch: {body:?}"
     );
     assert_eq!(body["result"]["isError"], false);
-    assert_eq!(
-        body["result"]["structuredContent"]["output"]["returned_count"],
-        1
-    );
 
     let (status, body, challenge) = oauth_mcp_request(
         &service,
@@ -747,10 +743,7 @@ async fn oauth2_list_jobs_direct_and_gateway_require_runtime_read() {
     for stateless in [false, true] {
         for scopes in ["runtime:read", "project:read"] {
             let (_tmp, service, token) = oauth_mcp_service(scopes);
-            for params in [
-                json!({"name":"list_jobs", "arguments":{}}),
-                adaptive_gateway_params("list_jobs", json!({})),
-            ] {
+            for params in [adaptive_gateway_params("list_jobs", json!({}))] {
                 let params = if stateless {
                     mcp_2026_params(params)
                 } else {

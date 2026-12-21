@@ -840,14 +840,32 @@ pub fn observed_paths_for_successful_result(
         | ToolExplorationEvidence::SearchBatch
         | ToolExplorationEvidence::SearchCompound => {
             let search_outputs: Vec<&Value> = match exploration {
-                ToolExplorationEvidence::SearchBatch => output
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|item| item.get("success").and_then(Value::as_bool) == Some(true))
-                    .filter_map(|item| item.get("output"))
-                    .collect(),
+                ToolExplorationEvidence::SearchBatch => {
+                    if let Some(search) = output.get("search") {
+                        if let Some(items) = search.get("items").and_then(Value::as_array) {
+                            items
+                                .iter()
+                                .filter(|item| {
+                                    item.get("success").and_then(Value::as_bool) != Some(false)
+                                })
+                                .filter_map(|item| item.get("output"))
+                                .collect()
+                        } else {
+                            vec![search]
+                        }
+                    } else {
+                        output
+                            .get("items")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter(|item| {
+                                item.get("success").and_then(Value::as_bool) == Some(true)
+                            })
+                            .filter_map(|item| item.get("output"))
+                            .collect()
+                    }
+                }
                 ToolExplorationEvidence::SearchCompound => {
                     output.get("search").into_iter().collect()
                 }
@@ -862,6 +880,19 @@ pub fn observed_paths_for_successful_result(
                         .flatten()
                     {
                         if let Some(path) = record.get("path").and_then(Value::as_str) {
+                            push_observed_path(&mut paths, path);
+                        }
+                    }
+                }
+            }
+            if let Some(read_items) = output
+                .get("reads")
+                .and_then(|reads| reads.get("items"))
+                .and_then(Value::as_array)
+            {
+                for item in read_items {
+                    if item.get("success").and_then(Value::as_bool) != Some(false) {
+                        if let Some(path) = item.get("path").and_then(Value::as_str) {
                             push_observed_path(&mut paths, path);
                         }
                     }
@@ -922,6 +953,27 @@ fn push_lsp_result_paths(
                     push_observed_path(paths, &edge.from.path);
                     push_observed_path(paths, &edge.to.path);
                 }
+            }
+        }
+        ToolNavigationEvidenceKind::Unified => {
+            if output.get("servers").is_some() {
+                // Status probe carries no file paths.
+            } else if output.get("roots").is_some() || output.get("edges").is_some() {
+                push_lsp_result_paths(ToolNavigationEvidenceKind::CallHierarchy, output, paths);
+            } else if output.get("locations").is_some() {
+                push_lsp_result_paths(ToolNavigationEvidenceKind::Locations, output, paths);
+            } else if output.get("diagnostics").is_some() {
+                push_lsp_result_paths(
+                    ToolNavigationEvidenceKind::DocumentDiagnostics,
+                    output,
+                    paths,
+                );
+            } else if output.get("position").is_some() || output.get("hover").is_some() {
+                push_lsp_result_paths(ToolNavigationEvidenceKind::Hover, output, paths);
+            } else if output.get("query").is_some() {
+                push_lsp_result_paths(ToolNavigationEvidenceKind::WorkspaceSymbols, output, paths);
+            } else if output.get("symbols").is_some() {
+                push_lsp_result_paths(ToolNavigationEvidenceKind::DocumentSymbols, output, paths);
             }
         }
     }

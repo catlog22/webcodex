@@ -830,7 +830,9 @@ pub fn wrapped_output_schema(output_properties: Vec<(&str, Value)>) -> Value {
 /// failures/not-started/outcome-unknown projections remain sparse, and generic
 /// runtime decorations remain legal. Overrides are reserved for explicit model
 /// projection boundaries such as intentionally-open nested LSP payloads.
-pub fn wrapped_typed_output_schema<T: JsonSchema>(overrides: Vec<(&str, Value)>) -> Value {
+pub(super) fn typed_output_properties<T: JsonSchema>(
+    overrides: Vec<(&str, Value)>,
+) -> Map<String, Value> {
     let schema = typed_host_schema::<T>();
     let mut properties = schema
         .get("properties")
@@ -844,10 +846,14 @@ pub fn wrapped_typed_output_schema<T: JsonSchema>(overrides: Vec<(&str, Value)>)
         );
         properties.insert(name.to_string(), replacement);
     }
-    wrapped_output_schema_from_properties(properties)
+    properties
 }
 
-fn wrapped_output_schema_from_properties(mut properties: Map<String, Value>) -> Value {
+pub fn wrapped_typed_output_schema<T: JsonSchema>(overrides: Vec<(&str, Value)>) -> Value {
+    wrapped_output_schema_from_properties(typed_output_properties::<T>(overrides))
+}
+
+pub(super) fn wrapped_output_schema_from_properties(mut properties: Map<String, Value>) -> Value {
     properties.extend([
         (
             "trace_ref".to_string(),

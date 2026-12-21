@@ -1,6 +1,7 @@
 //! Runtime dispatch adapters for file, artifact, and text-edit tool calls.
 
 use super::project_resolution::{ProjectResolverError, ResolvedProject};
+use super::search_and_read::CompoundReadOptions;
 use super::{sessions::SessionTransport, ToolCall, ToolResult, ToolRuntime};
 use crate::auth::AuthContext;
 
@@ -62,13 +63,37 @@ impl ToolRuntime {
             ToolCall::SearchProjectTexts {
                 project,
                 queries,
-                session_id: _,
-                max_result_bytes: _,
-            } => match project_resolution {
-                Some(Ok(resolved)) => self.search_project_texts_resolved(&resolved, queries).await,
-                Some(Err(error)) => error.into_tool_result(),
-                None => self.search_project_texts(project, queries).await,
-            },
+                session_id,
+                max_result_bytes,
+                read_before,
+                read_after,
+                max_reads,
+                with_line_numbers,
+            } => {
+                if read_before.is_none() && read_after.is_none() && max_reads.is_none() {
+                    return match project_resolution {
+                        Some(Ok(resolved)) => {
+                            self.search_project_texts_resolved(&resolved, queries).await
+                        }
+                        Some(Err(error)) => error.into_tool_result(),
+                        None => self.search_project_texts(project, queries).await,
+                    };
+                }
+                self.search_and_read(
+                    project,
+                    project_resolution,
+                    queries,
+                    CompoundReadOptions {
+                        session_id,
+                        read_before,
+                        read_after,
+                        max_reads,
+                        with_line_numbers,
+                        max_result_bytes,
+                    },
+                )
+                .await
+            }
             ToolCall::SearchAndRead {
                 project,
                 query,
@@ -87,33 +112,20 @@ impl ToolRuntime {
                 }
                 let queries =
                     queries.unwrap_or_else(|| vec![query.expect("validated query selection")]);
-                match project_resolution {
-                    Some(Ok(resolved)) => {
-                        self.search_and_read_resolved(
-                            &resolved,
-                            queries,
-                            session_id,
-                            read_before,
-                            read_after,
-                            max_reads,
-                            with_line_numbers,
-                        )
-                        .await
-                    }
-                    Some(Err(error)) => error.into_tool_result(),
-                    None => {
-                        self.search_and_read(
-                            project,
-                            queries,
-                            session_id,
-                            read_before,
-                            read_after,
-                            max_reads,
-                            with_line_numbers,
-                        )
-                        .await
-                    }
-                }
+                self.search_and_read(
+                    project,
+                    project_resolution,
+                    queries,
+                    CompoundReadOptions {
+                        session_id,
+                        read_before,
+                        read_after,
+                        max_reads,
+                        with_line_numbers,
+                        max_result_bytes: None,
+                    },
+                )
+                .await
             }
             ToolCall::WriteProjectFile {
                 project,

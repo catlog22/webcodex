@@ -213,6 +213,68 @@ impl EvolveConsolidateMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EvolveSessionListStatus {
+    Open,
+    Completed,
+    All,
+}
+
+impl EvolveSessionListStatus {
+    pub const fn as_cli_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Completed => "completed",
+            Self::All => "all",
+        }
+    }
+}
+
+/// Strip Windows extended-length verbatim path prefixes (`\\?\C:\...` -> `C:\...`
+/// and `\\?\UNC\server\share` -> `\\server\share`) before passing paths to external
+/// Node/Python CLIs whose pure-JS `realpathSync` rejects verbatim drive prefixes.
+pub fn normalize_external_cli_path(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return format!(r"\\{unc}");
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return rest.to_string();
+        }
+    }
+    raw.into_owned()
+}
+
+/// Return true when `project_root` is itself a built `self-evolving-workflow`
+/// source checkout with a regular `dist/workflow-cli.js` entrypoint.
+pub fn is_self_hosting_evolve_checkout(
+    project_root: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let pkg_path = project_root.join("package.json");
+    let pkg_meta = std::fs::symlink_metadata(&pkg_path).ok()?;
+    if !pkg_meta.file_type().is_file() || pkg_meta.len() > 256 * 1024 {
+        return None;
+    }
+    let cli_path = project_root.join("dist").join("workflow-cli.js");
+    let cli_meta = std::fs::symlink_metadata(&cli_path).ok()?;
+    if !cli_meta.file_type().is_file() {
+        return None;
+    }
+    let pkg_raw = std::fs::read_to_string(&pkg_path).ok()?;
+    let parsed: Value = serde_json::from_str(&pkg_raw).ok()?;
+    if parsed.get("name").and_then(Value::as_str) == Some("self-evolving-workflow") {
+        Some(cli_path)
+    } else {
+        None
+    }
+}
+
 /// Pure read-only `evolve` knowledge operations (Knowledge Gate, fuzzy
 /// drilldown, closeout/candidate inspection, lineage, conflicts, analytics,
 /// read-only lint, and doctor).
@@ -358,6 +420,23 @@ pub enum EvolveKnowledgeReadOperation {
     KbLint,
     /// Unified knowledge health diagnostics (`evolve kb doctor`).
     KbDoctor,
+    /// Read-only Evolve Session inspection (`evolve session get` or `evolve session list`).
+    SessionStatus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<EvolveSessionListStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
+    /// Read-only Evolve Run inspection or preflight check (`evolve run get` or `evolve run check`).
+    RunStatus {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
+        #[serde(default)]
+        check: bool,
+    },
 }
 
 /// Governed mutating `evolve` knowledge operations (episodic memory writes,
@@ -619,6 +698,8 @@ impl EvolveKnowledgeReadOperation {
             Self::KbAnalytics => "kb_analytics",
             Self::KbLint => "kb_lint",
             Self::KbDoctor => "kb_doctor",
+            Self::SessionStatus { .. } => "session_status",
+            Self::RunStatus { .. } => "run_status",
         }
     }
 
@@ -727,6 +808,29 @@ impl EvolveKnowledgeReadOperation {
                 validate_token(id)?;
             }
             Self::KbConflicts | Self::KbAnalytics | Self::KbLint | Self::KbDoctor => {}
+            Self::SessionStatus {
+                session_id,
+                status,
+                query,
+            } => {
+                validate_opt_token(session_id.as_deref())?;
+                if session_id.is_some() && (status.is_some() || query.is_some()) {
+                    return Err(
+                        "session_status cannot combine session_id with list filters status or query",
+                    );
+                }
+                if let Some(q) = query.as_deref() {
+                    validate_positional_text(q, MAX_SHORT_FIELD_CHARS)?;
+                }
+            }
+            Self::RunStatus {
+                session_id,
+                run_id,
+                ..
+            } => {
+                validate_token(session_id)?;
+                validate_opt_token(run_id.as_deref())?;
+            }
         }
         Ok(())
     }
@@ -965,6 +1069,52 @@ impl EvolveKnowledgeReadOperation {
                 args.extend([
                     "kb".into(),
                     "doctor".into(),
+                    "--root".into(),
+                    project_root.into(),
+                ]);
+            }
+            Self::SessionStatus {
+                session_id,
+                status,
+                query,
+            } => {
+                if let Some(id) = session_id.as_deref() {
+                    args.extend([
+                        "session".into(),
+                        "get".into(),
+                        "--session".into(),
+                        id.trim().into(),
+                        "--root".into(),
+                        project_root.into(),
+                    ]);
+                } else {
+                    args.extend([
+                        "session".into(),
+                        "list".into(),
+                        "--root".into(),
+                        project_root.into(),
+                    ]);
+                    if let Some(status) = status {
+                        args.extend(["--status".into(), status.as_cli_str().into()]);
+                    }
+                    push_opt_flag(&mut args, "--query", query.as_deref());
+                }
+            }
+            Self::RunStatus {
+                session_id,
+                run_id,
+                check,
+            } => {
+                args.extend([
+                    "run".into(),
+                    if *check { "check" } else { "get" }.into(),
+                ]);
+                if let Some(run_id) = run_id.as_deref() {
+                    args.push(run_id.trim().into());
+                }
+                args.extend([
+                    "--session".into(),
+                    session_id.trim().into(),
                     "--root".into(),
                     project_root.into(),
                 ]);
@@ -1849,5 +1999,74 @@ mod tests {
             scope: None,
         });
         assert!(wet.is_mutation());
+    }
+
+    #[test]
+    fn normalize_external_cli_path_strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            normalize_external_cli_path(std::path::Path::new(r"\\?\D:\evolve_workflow")),
+            r"D:\evolve_workflow"
+        );
+        assert_eq!(
+            normalize_external_cli_path(std::path::Path::new(r"\\?\UNC\srv\share\repo")),
+            r"\\srv\share\repo"
+        );
+        assert_eq!(
+            normalize_external_cli_path(std::path::Path::new("/home/dev/repo")),
+            "/home/dev/repo"
+        );
+    }
+
+    #[test]
+    fn session_and_run_status_operations_are_pure_reads_and_build_expected_argv() {
+        let list_op = EvolveKnowledgeOperation::Read(EvolveKnowledgeReadOperation::SessionStatus {
+            session_id: None,
+            status: Some(EvolveSessionListStatus::Open),
+            query: Some("webcodex".into()),
+        });
+        list_op.validate().unwrap();
+        assert!(!list_op.is_mutation());
+        let list_args = list_op.build_cli_args("D:\\repo");
+        assert_eq!(
+            list_args,
+            vec![
+                "session",
+                "list",
+                "--root",
+                "D:\\repo",
+                "--status",
+                "open",
+                "--query",
+                "webcodex",
+            ]
+        );
+
+        let conflict_op =
+            EvolveKnowledgeOperation::Read(EvolveKnowledgeReadOperation::SessionStatus {
+                session_id: Some("sess-1".into()),
+                status: Some(EvolveSessionListStatus::Open),
+                query: None,
+            });
+        assert!(conflict_op.validate().is_err());
+
+        let run_op = EvolveKnowledgeOperation::Read(EvolveKnowledgeReadOperation::RunStatus {
+            session_id: "sess-1".into(),
+            run_id: Some("run-002".into()),
+            check: true,
+        });
+        run_op.validate().unwrap();
+        assert!(!run_op.is_mutation());
+        assert_eq!(
+            run_op.build_cli_args("D:\\repo"),
+            vec![
+                "run",
+                "check",
+                "run-002",
+                "--session",
+                "sess-1",
+                "--root",
+                "D:\\repo"
+            ]
+        );
     }
 }

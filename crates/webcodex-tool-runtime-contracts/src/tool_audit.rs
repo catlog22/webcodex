@@ -11,7 +11,7 @@ use webcodex_core::workflow_session_contract::is_validation_like_execution_purpo
 use webcodex_tool_contracts::tool_call::ComputerSnapshotRegion;
 use webcodex_tool_contracts::tool_call::{
     BrowserActToolCall, BrowserObserveToolCall, ComputerControlToolCall, ComputerObserveToolCall,
-    ToolCall,
+    LspQueryToolCall, ToolCall,
 };
 #[cfg(feature = "workspace-checkpoints")]
 use webcodex_tool_contracts::tool_inputs::{is_checkpoint_kind, is_checkpoint_validation_status};
@@ -1518,12 +1518,37 @@ impl ToolCallAuditProjection for ToolCall {
                 }),
             ),
             Self::SearchProjectTexts {
-                project, queries, ..
-            } => serde_json::json!({
-                "project": project,
-                "query_count": queries.len(),
-                "patterns_present": !queries.is_empty(),
-            }),
+                project,
+                queries,
+                read_before,
+                read_after,
+                max_reads,
+                with_line_numbers,
+                ..
+            } => {
+                if read_before.is_some()
+                    || read_after.is_some()
+                    || max_reads.is_some()
+                    || with_line_numbers.is_some()
+                {
+                    serde_json::json!({
+                        "project": project,
+                        "query_count": queries.len(),
+                        "patterns_present": !queries.is_empty(),
+                        "read_before": read_before,
+                        "read_after": read_after,
+                        "max_reads": max_reads,
+                        "with_line_numbers": with_line_numbers,
+                    })
+                } else {
+                    serde_json::json!({
+                        "project": project,
+                        "query_count": queries.len(),
+                        "patterns_present": !queries.is_empty(),
+                    })
+                }
+            }
+            Self::QueryLsp(call) => lsp_query_audit_projection(call),
             Self::SearchAndRead {
                 project,
                 read_before,

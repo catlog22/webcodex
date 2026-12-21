@@ -3158,10 +3158,27 @@ pub enum ToolCall {
         /// when that complete suffix call fits the bounded model result; otherwise no raw cursor or
         /// oversized fake call is exposed. If the first remaining query cannot fit, Runtime may raise this
         /// budget, while hard-cap zero progress requires narrowing that query's limit/context/path.
+        /// Compound mode shares the budget across searches and reads. Follow reads.suggested_call
+        /// for a partial read. If the combined evidence cannot fit, narrow queries or reduce max_reads.
         /// Independently bounded Session/continuity overlays remain outside this budget.
         #[schemars(range(min = 0))]
         #[serde(default)]
         max_result_bytes: Option<usize>,
+        /// Optional source lines to read before each match (0..100, default 40 when compound reading is active). Supplying read_before, read_after, or max_reads enables one-call snapshot-fenced match reads with read_revision.
+        #[schemars(range(min = 0, max = 100))]
+        #[serde(default)]
+        read_before: Option<usize>,
+        /// Optional source lines to read after each match (0..100, default 40 when compound reading is active).
+        #[schemars(range(min = 0, max = 100))]
+        #[serde(default)]
+        read_after: Option<usize>,
+        /// Global maximum match-derived read requests across all queries (1..8, default 8 when read_before or read_after is set). Omit read_before, read_after, and max_reads for search-only execution.
+        #[schemars(range(min = 1, max = 8))]
+        #[serde(default)]
+        max_reads: Option<usize>,
+        /// When true in compound match-read mode, successful source reads return numbered text.
+        #[serde(default)]
+        with_line_numbers: Option<bool>,
     },
 
     /// Search for text and immediately read bounded source ranges around the
@@ -3804,6 +3821,10 @@ pub enum ToolCall {
         #[serde(default)]
         session_id: Option<String>,
     },
+
+    /// Unified read-only Runner-side language-server navigation and inspection gateway.
+    #[serde(rename = "query_lsp")]
+    QueryLsp(LspQueryToolCall),
 
     /// Read-only Browser observation gateway with closed typed actions.
     #[serde(rename = "observe_browser")]

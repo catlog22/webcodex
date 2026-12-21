@@ -584,6 +584,7 @@ pub enum ToolNavigationEvidenceKind {
     WorkspaceSymbols,
     Locations,
     CallHierarchy,
+    Unified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1102,6 +1103,11 @@ impl ToolDefinition {
         self.activity.kind_override = Some(kind);
         self
     }
+
+    pub(super) const fn with_visibility(mut self, visibility: ToolVisibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
 }
 
 pub const TOOL_CATEGORY_AGENT_TASK: &str = "agent_task";
@@ -1394,7 +1400,6 @@ bool_policy_modifier!(
 
 use ToolPathHint::None as NoPath;
 use ToolRisk::Read;
-use ToolVisibility::ModelVisible;
 
 pub fn tool_definitions() -> impl Iterator<Item = &'static ToolDefinition> {
     TOOL_DEFINITION_GROUPS
@@ -1442,24 +1447,21 @@ const TOOL_DEFINITION_GROUPS: &[&[ToolDefinition]] = &[
     edits::DEFINITIONS,
 ];
 
-const TOOL_DEFINITION_HEAD: &[ToolDefinition] = &[model_spec(
-    control_def(
-        "list_tools",
-        ToolAuditPolicy::TYPED_CANONICAL,
-        ModelVisible,
-        TOOL_CATEGORY_RUNTIME,
-        ToolSemanticContract {
-            effect: ToolEffect::Observe,
-            risk: Read,
-            approval: ToolApprovalPolicy::None,
-            idempotency: ToolIdempotency::PureRead,
-        },
-        Some(RUNTIME_READ),
-        false,
-    )
-    .with_activity(
-        ToolActivityPresentation::Support,
-        ToolActivityInteraction::NonMeaningful,
-    ),
-    "List tool summaries by category/features; keyword or exact contract lookup uses read_tool_manifest. Use summary_only=true to avoid full schema expansion; limit bounds the returned tools.",
+const TOOL_DEFINITION_HEAD: &[ToolDefinition] = &[control_def(
+    "list_tools",
+    ToolAuditPolicy::TYPED_CANONICAL,
+    ToolVisibility::ModelHidden,
+    TOOL_CATEGORY_RUNTIME,
+    ToolSemanticContract {
+        effect: ToolEffect::Observe,
+        risk: Read,
+        approval: ToolApprovalPolicy::None,
+        idempotency: ToolIdempotency::PureRead,
+    },
+    Some(RUNTIME_READ),
+    false,
+)
+.with_activity(
+    ToolActivityPresentation::Support,
+    ToolActivityInteraction::NonMeaningful,
 )];

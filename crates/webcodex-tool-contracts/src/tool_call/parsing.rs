@@ -621,6 +621,7 @@ impl ToolCall {
             Self::GotoDefinition { .. } => "find_definition",
             Self::FindReferences { .. } => "find_references",
             Self::CallHierarchy { .. } => "read_call_hierarchy",
+            Self::QueryLsp(..) => "query_lsp",
             Self::BrowserObserve(..) => "observe_browser",
             Self::BrowserAct(..) => "control_browser",
             Self::ComputerObserve(..) => "observe_computer",
@@ -733,6 +734,7 @@ impl ToolCall {
             | Self::SessionHandoffState { .. } => None,
             Self::ImportConversationFilesToProject { session_id, .. } => session_id.as_deref(),
             Self::CallHierarchy { session_id, .. } => session_id.as_deref(),
+            Self::QueryLsp(call) => call.session_id(),
             Self::WorkOnProject { session_id, .. } => session_id.as_deref(),
             Self::OpenSessionShell { session_id, .. }
             | Self::SessionShellExec { session_id, .. }
@@ -890,6 +892,7 @@ impl ToolCall {
             | Self::WorkspaceCheckpointRestore { project, .. }
             | Self::WorkspaceCheckpointDelete { project, .. } => Some(project.as_str()),
             Self::CallHierarchy { project, .. } => Some(project.as_str()),
+            Self::QueryLsp(call) => Some(call.project()),
             Self::WorkOnProject { project, .. } if !project.trim().is_empty() => {
                 Some(project.as_str())
             }
@@ -996,7 +999,10 @@ fn safe_argument_error(
     if path.is_empty() {
         path.push_str("arguments");
     }
-    let expected = if path == "[field]" && message.starts_with("unknown field `") {
+    let action_union_hint = tagged_union_action_hint(&schema, input, &path);
+    let expected = if !action_union_hint.is_empty() {
+        action_union_hint
+    } else if path == "[field]" && message.starts_with("unknown field `") {
         let fields = schema["properties"]
             .as_object()
             .map(|properties| {
@@ -1027,6 +1033,82 @@ fn safe_argument_error(
             .unwrap_or_default()
     };
     format!("invalid arguments for tool '{name}': {path}: {reason}{expected}")
+}
+
+/// Self-healing branch hint for Tagged Union tools (`oneOf` keyed by static `action`
+/// enums, such as `read_evolve_knowledge`, `manage_evolve_knowledge`, and `query_lsp`).
+/// Emits only static schema field/action identifiers, never caller-supplied values.
+fn tagged_union_action_hint(schema: &Value, input: &Value, error_path: &str) -> String {
+    let root_segment = error_path.split(['.', '[']).next().unwrap_or_default();
+    let (variants, target_input) = if !root_segment.is_empty()
+        && root_segment != "arguments"
+        && root_segment != "[field]"
+    {
+        if let Some(sub_variants) = schema["properties"][root_segment]["oneOf"].as_array() {
+            (sub_variants, &input[root_segment])
+        } else if let Some(top_variants) = schema["oneOf"].as_array() {
+            (top_variants, input)
+        } else {
+            return String::new();
+        }
+    } else if let Some(top_variants) = schema["oneOf"].as_array() {
+        (top_variants, input)
+    } else {
+        return String::new();
+    };
+
+    fn branch_action_name(branch: &Value) -> Option<&str> {
+        let action_prop = &branch["properties"]["action"];
+        action_prop["const"]
+            .as_str()
+            .or_else(|| action_prop["enum"].as_array()?.first()?.as_str())
+    }
+
+    let caller_action = target_input.get("action").and_then(Value::as_str);
+    if let Some(raw_action) = caller_action {
+        for branch in variants {
+            let Some(static_action) = branch_action_name(branch) else {
+                continue;
+            };
+            if raw_action == static_action {
+                let required: Vec<&str> = branch["required"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|field| *field != "action")
+                    .collect();
+                let optional: Vec<&str> = branch["properties"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|props| props.keys().map(String::as_str))
+                    .filter(|field| *field != "action" && !required.contains(field))
+                    .take(12)
+                    .collect();
+                let mut parts = Vec::new();
+                if required.is_empty() {
+                    parts.push("no extra required fields".to_string());
+                } else {
+                    parts.push(format!("required fields: [{}]", required.join(", ")));
+                }
+                if !optional.is_empty() {
+                    parts.push(format!("optional fields: [{}]", optional.join(", ")));
+                }
+                return format!("; for action='{static_action}', {}", parts.join(", "));
+            }
+        }
+    }
+
+    let known_actions: Vec<&str> = variants
+        .iter()
+        .filter_map(branch_action_name)
+        .take(20)
+        .collect();
+    if known_actions.is_empty() {
+        String::new()
+    } else {
+        format!("; supported action values: [{}]", known_actions.join(", "))
+    }
 }
 
 /// Canonical legacy-single/batch selection rule, shared by parsing and internal dispatch.

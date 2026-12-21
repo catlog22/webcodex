@@ -220,7 +220,7 @@ async fn model_ergonomics_normalization_reaches_api_and_mcp_action_audit_without
                 .post(crate::runtime_http::tools_call),
         ),
     );
-    for transport in ["api", "mcp", "mcp_gateway"] {
+    for transport in ["api", "mcp_gateway"] {
         let arguments = json!({"project":"agent:input-audit:demo", "executable":"PRIVATE_EXECUTABLE", "argv":["PRIVATE_ARG"]});
         let (url, body) = if transport == "api" {
             (

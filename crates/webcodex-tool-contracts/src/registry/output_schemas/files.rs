@@ -378,8 +378,30 @@ fn search_project_texts_output_schema() -> Value {
         "required": ["items"],
         "description": "Sparse model-facing batch form used only when every requested query succeeded with complete rg output and the outer batch was complete. Omitted item success/error, counts and continuation fields therefore mean all items succeeded and no outer truncation occurred."
     });
+    let compound_output = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "project": schema_type("string", "Resolved runtime project id."),
+            "search": {"type": "object", "additionalProperties": true},
+            "reads": {
+                "anyOf": [
+                    {"type": "object", "additionalProperties": true},
+                    {"type": "array", "maxItems": 0}
+                ]
+            },
+            "read_request_count": {"type": "integer", "minimum": 0, "maximum": 8},
+            "coalesced_read_count": {"type": "integer", "minimum": 0, "maximum": 8},
+            "read_success": {"type": "boolean"},
+            "read_error": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "session_hint": session_hint_schema(),
+            "permission": permission_decision_schema()
+        },
+        "required": ["project", "search", "reads", "read_request_count"],
+        "description": "Compound search-and-read output when read_before, read_after, or max_reads is supplied."
+    });
     let batch_output = json!({
-        "anyOf": [batch_output_full, batch_output_sparse]
+        "anyOf": [batch_output_full, batch_output_sparse, compound_output]
     });
     json!({
         "type": "object",

@@ -14,8 +14,9 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use webcodex_core::evolve_knowledge::{
-    EvolveKnowledgeManageOperation, EvolveKnowledgeOperation, EvolveKnowledgeReadOperation,
-    EvolveKnowledgeRequest, EvolveKnowledgeResponse, EVOLVE_KNOWLEDGE_RESPONSE_MAX_BYTES,
+    is_self_hosting_evolve_checkout, normalize_external_cli_path, EvolveKnowledgeManageOperation,
+    EvolveKnowledgeOperation, EvolveKnowledgeReadOperation, EvolveKnowledgeRequest,
+    EvolveKnowledgeResponse, EVOLVE_KNOWLEDGE_RESPONSE_MAX_BYTES,
 };
 
 const MAX_STDERR_BYTES: usize = 8 * 1024;
@@ -337,16 +338,24 @@ fn resolve_local_node() -> Option<PathBuf> {
     None
 }
 
-fn resolve_local_evolve_command() -> Option<LocalEvolveCmd> {
+fn resolve_local_evolve_command(project_root: Option<&Path>) -> Option<LocalEvolveCmd> {
     if let Ok(entry) = std::env::var("EVOLVE_CLI_ENTRY") {
         let entry_path = PathBuf::from(entry.trim());
         if entry_path.is_file() {
             if let Some(node) = resolve_local_node() {
                 return Some(LocalEvolveCmd {
                     program: node,
-                    prefix_args: vec![entry_path.to_string_lossy().into_owned()],
+                    prefix_args: vec![normalize_external_cli_path(&entry_path)],
                 });
             }
+        }
+    }
+    if let Some(local_cli) = project_root.and_then(is_self_hosting_evolve_checkout) {
+        if let Some(node) = resolve_local_node() {
+            return Some(LocalEvolveCmd {
+                program: node,
+                prefix_args: vec![normalize_external_cli_path(&local_cli)],
+            });
         }
     }
     #[cfg(windows)]
@@ -476,7 +485,7 @@ fn execute_local_evolve(
             state_changed: Some(false),
         };
     }
-    let Some(resolved_cmd) = resolve_local_evolve_command() else {
+    let Some(resolved_cmd) = resolve_local_evolve_command(Some(project_root)) else {
         return EvolveKnowledgeResponse {
             ok: false,
             action,
@@ -493,7 +502,7 @@ fn execute_local_evolve(
         };
     };
 
-    let root_str = project_root.to_string_lossy().into_owned();
+    let root_str = normalize_external_cli_path(project_root);
     let cli_args = operation.build_cli_args(&root_str);
     let mut cmd = Command::new(&resolved_cmd.program);
     cmd.args(&resolved_cmd.prefix_args)

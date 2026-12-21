@@ -251,10 +251,16 @@ async fn mcp_tools_list_uses_adaptive_inventory_in_both_schema_modes() {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect::<Vec<_>>();
         assert!(names.contains(&crate::model_surface::ADAPTIVE_RUNTIME_GATEWAY_TOOL_NAME));
+        assert!(names.contains(&"run_shell"));
         assert!(names.contains(&"run_script"));
         assert!(!names.contains(&"search_memory"));
         for direct in crate::model_surface::adaptive_runtime_direct_tool_specs() {
-            if direct.name == crate::plugin_gateway::PLUGIN_TOOL_NAME {
+            if direct.name == crate::plugin_gateway::PLUGIN_TOOL_NAME
+                || matches!(
+                    direct.name.as_str(),
+                    "present_pdf" | "present_docx" | "present_spreadsheet"
+                )
+            {
                 continue;
             }
             assert!(
@@ -680,7 +686,7 @@ fn skill_runtime_tools_are_stateless_protocol_extensions_and_schema_static() {
                 .is_some_and(|d| d.category == webcodex_tool_contracts::TOOL_CATEGORY_SKILL)
         })
         .collect::<Vec<_>>();
-    assert_eq!(skill_names, vec!["load_skill"]);
+    assert!(skill_names.is_empty());
 
     assert!(!before["tools"]
         .as_array()
@@ -786,7 +792,7 @@ fn skill_management_tools_require_admin_and_remain_fixed_schema() {
                 .is_some_and(|d| d.category == webcodex_tool_contracts::TOOL_CATEGORY_SKILL)
         })
         .collect::<Vec<_>>();
-    assert_eq!(shared_names, vec!["load_skill"]);
+    assert!(shared_names.is_empty());
 
     let admin = crate::auth::AuthContext {
         role: Some("admin".to_string()),
@@ -808,7 +814,6 @@ fn skill_management_tools_require_admin_and_remain_fixed_schema() {
     assert_eq!(
         names,
         vec![
-            "load_skill",
             "list_skill_versions",
             "install_skill",
             "activate_skill",
@@ -935,7 +940,7 @@ fn stateless_workflow_recorder_metadata_adds_protocol_projection() {
         .all(|tool| tool["name"] != "list_tools"));
     assert_eq!(
         crate::model_surface::adaptive_runtime_tool_invocation_route("list_tools"),
-        ("gateway", Some("call_runtime_tool"))
+        ("unavailable", None)
     );
 
     let generic = registered_tool_specs()
@@ -1029,21 +1034,27 @@ fn read_project_artifact_stays_gateway_only_without_changing_generic_schema() {
         .all(|tool| tool["name"] != "read_project_artifact_chunk"));
     assert_eq!(
         crate::model_surface::adaptive_runtime_tool_invocation_route("read_project_artifact_chunk"),
-        ("gateway", Some("call_runtime_tool"))
+        ("unavailable", None)
     );
-
-    let generic_tool = registered_tool_specs()
+    assert!(registered_tool_specs()
         .into_iter()
-        .find(|tool| tool.name == "read_project_artifact_chunk")
-        .expect("generic read_project_artifact_chunk");
+        .all(|tool| tool.name != "read_project_artifact_chunk"));
+
+    let facade_tool = registered_tool_specs()
+        .into_iter()
+        .find(|tool| tool.name == "inspect_project_artifact")
+        .expect("inspect_project_artifact facade");
     assert!(
-        generic_tool.input_schema["properties"]
+        facade_tool.input_schema["properties"]
             .get("as_image")
             .is_none(),
         "MCP image presentation must not change the generic REST schema"
     );
 
-    assert!(generic_tool.description.to_lowercase().contains("bounded"));
+    assert!(facade_tool
+        .description
+        .to_lowercase()
+        .contains("fenced segment"));
 }
 
 #[test]
@@ -2075,7 +2086,7 @@ async fn mcp_compact_preserves_safety_patterns_and_wrapper_bounds() {
         schema("work_on_project")["properties"]["session_id"]["pattern"],
         "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
     );
-    let properties = &schema("run_process")["properties"];
+    let properties = &schema("project_validate")["properties"];
     let envelope = &properties["_wc"];
     assert_eq!(envelope["additionalProperties"], false);
     assert_eq!(
@@ -2275,22 +2286,24 @@ fn mcp_compact_common_copy_respects_tool_and_argument_boundaries() {
     use crate::mcp::discovery::{bound_description, compact_tool, INPUT_DESCRIPTION_MAX_CHARS};
     let mut full = mcp_tools_list_payload_with_compact(false);
     let mut compact = mcp_tools_list_payload_with_compact(true);
-    // Exercise the same copy projection for the now gateway-only specialist,
-    // without asserting that it belongs in the Direct inventory.
-    let specialist = serde_json::to_value(
-        registered_tool_specs()
-            .into_iter()
-            .find(|spec| spec.name == "run_skill_resource")
-            .unwrap(),
-    )
-    .unwrap();
-    let mut compact_specialist = specialist.clone();
-    compact_tool(&mut compact_specialist);
-    full["tools"].as_array_mut().unwrap().push(specialist);
-    compact["tools"]
-        .as_array_mut()
-        .unwrap()
-        .push(compact_specialist);
+    // Exercise the same copy projection for now gateway-only specialists,
+    // without asserting that they belong in the Direct inventory.
+    for specialist_name in ["run_skill_resource", "run_process"] {
+        let specialist = serde_json::to_value(
+            registered_tool_specs()
+                .into_iter()
+                .find(|spec| spec.name == specialist_name)
+                .unwrap(),
+        )
+        .unwrap();
+        let mut compact_specialist = specialist.clone();
+        compact_tool(&mut compact_specialist);
+        full["tools"].as_array_mut().unwrap().push(specialist);
+        compact["tools"]
+            .as_array_mut()
+            .unwrap()
+            .push(compact_specialist);
+    }
     for (name, field, hints) in [
         (
             "run_process",
@@ -2604,7 +2617,7 @@ fn mcp_compact_descriptions_preserve_selection_and_schema_literals() {
             ],
         ),
     ] {
-        let descriptor = if name == "wait_for_job_terminal" {
+        let descriptor = if matches!(name, "wait_for_job_terminal" | "run_process") {
             assert!(!tools.iter().any(|tool| tool["name"] == name));
             // Durable wait remains a gateway tool; its exact compact copy
             // still needs the current-turn guidance.
@@ -3246,22 +3259,26 @@ async fn list_jobs_direct_descriptor_preserves_read_only_contract_and_recovery_g
             else {
                 panic!("tools/list");
             };
-            let descriptor = value["result"]["tools"]
+            assert!(!value["result"]["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|tool| tool["name"] == "list_jobs")
-                .expect("list_jobs must have a dedicated descriptor");
+                .any(|tool| tool["name"] == "list_jobs"));
+            let mut descriptor = json!({
+                "name": canonical.name,
+                "description": canonical.description,
+                "inputSchema": canonical.input_schema,
+                "annotations": canonical.annotations,
+            });
+            if compact {
+                crate::mcp::discovery::compact_tool(&mut descriptor);
+            }
             assert_eq!(descriptor["annotations"], canonical.annotations);
             assert_eq!(descriptor["annotations"]["readOnlyHint"], true);
             assert_eq!(descriptor["annotations"]["destructiveHint"], false);
             assert_eq!(descriptor["annotations"]["idempotentHint"], true);
             assert_eq!(descriptor["annotations"]["openWorldHint"], false);
             let mut input = descriptor["inputSchema"].clone();
-            input["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove(DISCOVERY_INVOCATION_ENVELOPE);
             let mut expected = canonical.input_schema.clone();
             strip_description_text(&mut input);
             strip_description_text(&mut expected);
@@ -3342,8 +3359,8 @@ async fn session_tools_stay_registered_and_follow_adaptive_routes() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert!(names.contains(&"read_session_discussion_summary"));
     for long_tail in [
+        "read_session_discussion_summary",
         "read_session_handoff",
         "read_session_summary",
         "update_session_context",
@@ -5189,13 +5206,7 @@ async fn mcp_compact_general_workflow_preserves_recovery_and_business_schemas() 
             };
             lists.push(body["result"]["tools"].as_array().unwrap().clone());
         }
-        for name in [
-            "work_on_project",
-            "edit_project_files",
-            "run_process",
-            "run_shell",
-            "run_script",
-        ] {
+        for name in ["work_on_project", "edit_project_files", "run_shell"] {
             let full = lists[0].iter().find(|tool| tool["name"] == name).unwrap();
             let compact = lists[1].iter().find(|tool| tool["name"] == name).unwrap();
             let description = compact["description"].as_str().unwrap();
@@ -5430,12 +5441,19 @@ async fn mcp_skill_safe_continuation_executes_projected_gateway_and_preserves_le
         let McpOutcome::Ok(value) = outcome else {
             panic!("Skill discovery failed: {outcome:?}");
         };
-        let schema = &value["result"]["tools"]
+        assert!(!value["result"]["tools"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|tool| tool["name"] == "load_skill")
-            .unwrap()["outputSchema"];
+            .any(|tool| tool["name"] == "load_skill"));
+        let mut schema = webcodex_tool_contracts::output_schema_for_tool("load_skill");
+        crate::model_surface::project_suggested_tool_call_schema(&mut schema, &|name| {
+            crate::mcp::tool_exposure::ToolExposure::default().route(
+                crate::mcp::request_policy::McpSurface::Adaptive,
+                name,
+                modern,
+            )
+        });
         let serialized = schema.to_string();
         assert_eq!(serialized.contains("\"suggested_call\""), modern);
         if modern {
@@ -5443,7 +5461,8 @@ async fn mcp_skill_safe_continuation_executes_projected_gateway_and_preserves_le
             assert!(serialized.contains("\"const\":\"read_skill_file\""));
         }
     }
-    let load = json!({"name": "load_skill", "arguments": {"project": project, "name": "paged"}});
+    let load =
+        adaptive_runtime_gateway_params("load_skill", json!({"project": project, "name": "paged"}));
     let first = call_with_skill_runner(&runtime, mcp_2026_params(load.clone())).await;
     let suggested = &first["suggested_call"];
     assert_eq!(suggested["tool"], "call_runtime_tool");

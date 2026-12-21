@@ -491,7 +491,7 @@ async fn cli_runtime_files_search_and_execution_snapshots() {
     snapshot("search_context", &search, f.root.path(), None);
     let compound = f
         .call(
-            "search_file_context",
+            "search_project_texts",
             json!({
                 "project":f.project,
                 "queries":[{"pattern":"needle","pattern_mode":"literal","path":"src","limit":5}],

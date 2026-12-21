@@ -178,6 +178,21 @@ fn skill_execution_candidates(
             args.extend(request.args.iter().cloned());
             vec![("sh".to_string(), args)]
         }
+        "mjs" | "js" | "cjs" => {
+            let mut args = vec![target.to_string()];
+            args.extend(request.args.iter().cloned());
+            #[cfg(windows)]
+            {
+                vec![
+                    ("node".to_string(), args.clone()),
+                    (r"C:\Program Files\nodejs\node.exe".to_string(), args),
+                ]
+            }
+            #[cfg(not(windows))]
+            {
+                vec![("node".to_string(), args)]
+            }
+        }
         _ => return Err("skill_resource_interpreter_unsupported".to_string()),
     };
     for (executable, args) in &candidates {
@@ -255,6 +270,20 @@ pub(crate) fn run_skill_resource(
             })
         }
     };
+    let is_node_script = Path::new(&request.path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "mjs" | "js" | "cjs"
+            )
+        });
+    let stdin_payload = if is_node_script {
+        None
+    } else {
+        Some(prepared.script.as_str())
+    };
     let last = candidates.len().saturating_sub(1);
     for (index, (executable, args)) in candidates.into_iter().enumerate() {
         #[cfg(windows)]
@@ -294,7 +323,7 @@ pub(crate) fn run_skill_resource(
         let result = context.run_process(
             &executable,
             &args,
-            Some(&prepared.script),
+            stdin_payload,
             &[],
             on_started,
             None,

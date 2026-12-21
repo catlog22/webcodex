@@ -77,6 +77,7 @@ pub(super) fn canonical_execution_project_binding(
         | ToolCall::CallHierarchy { project, .. } => {
             Some((project, CanonicalProjectOutput::Canonical))
         }
+        ToolCall::QueryLsp(call) => Some((call.project_mut(), CanonicalProjectOutput::Canonical)),
         _ => None,
     }
 }

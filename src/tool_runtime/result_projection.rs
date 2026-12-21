@@ -283,8 +283,10 @@ pub(super) fn sparsify_success_model_result_metadata(tool_name: &str, result: &m
     // The typed LSP boundary validated these locations before canonical audit
     // and Session recording. The caller already owns its exact query; it is
     // not recovery identity and need not be echoed in the model receipt.
-    if matches!(tool_name, "find_definition" | "find_references")
-        && output.get("locations").is_some_and(Value::is_array)
+    if matches!(
+        tool_name,
+        "find_definition" | "find_references" | "query_lsp"
+    ) && output.get("locations").is_some_and(Value::is_array)
     {
         for key in ["project", "path", "query_position"] {
             output.remove(key);
@@ -427,6 +429,7 @@ impl SearchModelProjection {
                 queries,
                 session_id,
                 max_result_bytes,
+                ..
             } => Self::Batch {
                 project: project.clone(),
                 queries: queries.clone(),

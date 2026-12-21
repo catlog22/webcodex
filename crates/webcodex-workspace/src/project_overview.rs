@@ -261,6 +261,9 @@ pub fn build_project_overview(
     if skipped_non_utf8 {
         warnings.push("non_utf8_paths_skipped");
     }
+    if path.is_empty() && has_unlinked_top_level_skill_packages(&canonical_root, &entries) {
+        warnings.push("unlinked_top_level_skills_dir");
+    }
 
     Ok(json!({
         "schema_version": 1,
@@ -747,7 +750,26 @@ const WARNING_KINDS: &[&str] = &[
     "symlinks_skipped",
     "unreadable_entries_skipped",
     "non_utf8_paths_skipped",
+    "unlinked_top_level_skills_dir",
 ];
+
+fn has_unlinked_top_level_skill_packages(canonical_root: &Path, entries: &[ScanEntry]) -> bool {
+    let has_top_skills = entries
+        .iter()
+        .any(|entry| entry.kind == EntryKind::Directory && entry.path == "skills");
+    if !has_top_skills || canonical_root.join(".agents").join("skills").exists() {
+        return false;
+    }
+    let Ok(read_dir) = std::fs::read_dir(canonical_root.join("skills")) else {
+        return false;
+    };
+    read_dir.take(64).flatten().any(|child| {
+        child
+            .file_type()
+            .is_ok_and(|ft| ft.is_dir())
+            && child.path().join("SKILL.md").is_file()
+    })
+}
 
 /// Fixed set of accepted root classification buckets.
 const ROOT_CLASSES: &[&str] = &["source", "tests", "docs", "examples", "scripts", "ci"];
@@ -1834,5 +1856,24 @@ mod validation_tests {
         }
         let result = validate_project_overview(&payload, "", 2, 120);
         assert!(result.is_err(), "misordered kinds accepted: {result:?}");
+    }
+
+    #[test]
+    fn root_overview_warns_when_top_level_skill_packages_lack_agents_skills_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        touch(temp.path(), "package.json");
+        touch(temp.path(), "skills/ew-orchestrate/SKILL.md");
+        init_git_index(temp.path());
+
+        let unlinked = build_project_overview(temp.path(), "", Some(2), Some(120)).unwrap();
+        assert_eq!(
+            unlinked["warnings"],
+            json!(["unlinked_top_level_skills_dir"])
+        );
+        assert!(validate_project_overview(&unlinked, "", 2, 120).is_ok());
+
+        touch(temp.path(), ".agents/skills/ew-orchestrate/SKILL.md");
+        let linked = build_project_overview(temp.path(), "", Some(2), Some(120)).unwrap();
+        assert_eq!(linked["warnings"], json!([]));
     }
 }

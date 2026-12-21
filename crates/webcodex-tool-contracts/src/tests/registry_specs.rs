@@ -91,36 +91,40 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                     "bounded structured results",
                     "protected-path policy",
                     "isolated failures",
+                    "optional one-call match-context reads",
                     "broad discovery",
                     "files_with_matches/count",
-                    "matched source will be read immediately",
-                    "search_file_context",
-                    "small known-scope search",
-                    "native rg is first-class",
+                    "matched source will be inspected immediately",
+                    "max_reads",
+                    "read_before/read_after",
+                    "read_revision",
+                    "reads.suggested_call",
                     "batch only independent queries",
                     "result-dependent follow-ups sequential",
                     "pattern_mode=literal",
-                    "returned suggested_call",
-                    "whole-query continuation",
-                    "truncated individual queries must be narrowed",
                 ],
                 &[
                     "adaptive runtime preferred batch-capable project-text search",
                     "including when only one query is needed",
+                    "prefer search_file_context",
                 ],
             ),
             (
-                &["search_file_context"],
+                &["query_lsp"],
                 &[
-                    "1..8 predetermined independent project-text queries",
-                    "provide queries",
-                    "max_reads is one global read budget",
-                    "shared fairly across the batch",
-                    "preserving per-query batch failures",
-                    "batch only independent queries",
-                    "result-dependent follow-ups sequential",
+                    "unified read-only runner-side language-server navigation",
+                    "status",
+                    "document_symbols",
+                    "diagnostics",
+                    "hover",
+                    "workspace_symbols",
+                    "definition",
+                    "references",
+                    "call_hierarchy",
+                    "lsp_call_hierarchy",
+                    "lsp_read_only_navigation",
                 ],
-                &["run one bounded project-text search"],
+                &[],
             ),
             (
                 &["save_project_artifact"],
@@ -164,28 +168,6 @@ fn tool_specs_describe_default_coding_loop_preferences() {
                     "image=mcp image",
                     "export=mcp resourcelink",
                     "not repeated inspect calls",
-                    "import_host_files",
-                ],
-                &[],
-            ),
-            (
-                &["read_project_artifact_chunk"],
-                &[
-                    "bounded chunk inspection api",
-                    "parser-ready suggested_call",
-                    "expected_sha256",
-                    "snapshot_changed",
-                    "do not manually translate",
-                    "do not loop over base64 chunks",
-                    "inspect_project_artifact(action=export)",
-                ],
-                &[],
-            ),
-            (
-                &["begin_artifact_upload"],
-                &[
-                    "low-level chunked binary artifact upload",
-                    "not the preferred path for a current chatgpt/host attachment",
                     "import_host_files",
                 ],
                 &[],
@@ -618,12 +600,6 @@ fn model_preference_upper_bounds_are_clamped_by_runtime_not_rejected_by_schema()
         ("observe_session_messages", &["wait_secs", "limit"]),
         ("read_validation_summary", &["limit"]),
         ("read_session_handoff", &["limit"]),
-        ("list_document_symbols", &["limit"]),
-        ("read_document_diagnostics", &["limit"]),
-        ("list_workspace_symbols", &["limit"]),
-        ("find_definition", &["limit"]),
-        ("find_references", &["limit"]),
-        ("read_call_hierarchy", &["limit"]),
         ("observe_coding_agent", &["wait_secs"]),
         ("list_agent_tasks", &["limit"]),
         ("list_agent_identities", &["limit"]),
@@ -650,13 +626,49 @@ fn model_preference_upper_bounds_are_clamped_by_runtime_not_rejected_by_schema()
             );
         }
     }
+
+    let query_lsp = spec_named(&specs, "query_lsp");
+    let variants = query_lsp.input_schema["oneOf"]
+        .as_array()
+        .expect("query_lsp tagged-union oneOf");
+    let mut checked_limits = 0usize;
+    for variant in variants {
+        if let Some(property) = variant
+            .get("properties")
+            .and_then(|props| props.get("limit"))
+        {
+            checked_limits += 1;
+            assert!(
+                property.get("maximum").is_none(),
+                "query_lsp.limit must let the runtime clamp oversized preferences: {property}"
+            );
+            let description = property["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            assert!(
+                description.contains("clamp"),
+                "query_lsp.limit should document runtime clamping: {description}"
+            );
+        }
+    }
+    assert_eq!(checked_limits, 6, "6 query_lsp actions carry clamped limit");
 }
 
 #[test]
 fn call_hierarchy_schema_keeps_traversal_strict_and_result_budget_clamped() {
     let specs = registered_tool_specs();
-    let spec = spec_named(&specs, "read_call_hierarchy");
-    let properties = spec.input_schema["properties"].as_object().unwrap();
+    let spec = spec_named(&specs, "query_lsp");
+    let variant = spec.input_schema["oneOf"]
+        .as_array()
+        .expect("query_lsp oneOf")
+        .iter()
+        .find(|entry| {
+            entry["properties"]["action"]["const"] == "call_hierarchy"
+                || entry["properties"]["action"]["enum"] == json!(["call_hierarchy"])
+        })
+        .expect("call_hierarchy action variant");
+    let properties = variant["properties"].as_object().unwrap();
 
     assert_eq!(properties["depth"]["minimum"], 1);
     assert_eq!(properties["depth"]["maximum"], 2);

@@ -167,20 +167,14 @@ async fn adaptive_tools_list_exposes_ranked_direct_tools_and_gateway() {
         "work_on_project",
         "read_files",
         "search_project_texts",
-        "search_file_context",
         "edit_project_files",
-        "run_process",
-        "write_job_input",
         "run_script",
         "run_shell",
         "project_validate",
         "review_changes",
-        "list_jobs",
         "observe_jobs",
-        "wait_for_job_readiness",
         "present_work_result",
         "present_goal_plan",
-        "load_skill",
     ] {
         assert!(
             names.contains(&required),
@@ -309,38 +303,32 @@ async fn list_jobs_direct_and_gateway_preserve_caller_visibility_and_validation(
     }
     for stateless in [false, true] {
         for arguments in [json!({}), json!({"project":" "})] {
-            let mut outputs = Vec::new();
-            for params in [
-                json!({"name":"list_jobs", "arguments":arguments}),
-                adaptive_runtime_gateway_params("list_jobs", arguments.clone()),
-            ] {
-                let params = if stateless {
-                    mcp_2026_params(params)
-                } else {
-                    params
-                };
-                let McpOutcome::Ok(value) = handle_mcp_request(
-                    &runtime,
-                    rpc("tools/call", Some(json!(1)), params),
-                    Some(&auth),
-                )
-                .await
-                else {
-                    panic!("list_jobs");
-                };
-                outputs.push(value["result"]["structuredContent"].clone());
-            }
-            assert_eq!(outputs[0], outputs[1]);
+            let gateway_call = adaptive_runtime_gateway_params("list_jobs", arguments.clone());
+            let params = if stateless {
+                mcp_2026_params(gateway_call)
+            } else {
+                gateway_call
+            };
+            let McpOutcome::Ok(value) = handle_mcp_request(
+                &runtime,
+                rpc("tools/call", Some(json!(1)), params),
+                Some(&auth),
+            )
+            .await
+            else {
+                panic!("list_jobs");
+            };
+            let output = &value["result"]["structuredContent"];
             if arguments.get("project").is_none() {
-                assert_eq!(outputs[0]["success"], true);
-                assert_eq!(outputs[0]["output"]["count"], 1);
+                assert_eq!(output["success"], true);
+                assert_eq!(output["output"]["count"], 1);
                 assert_eq!(
-                    outputs[0]["output"]["jobs"][0]["job_id"],
+                    output["output"]["jobs"][0]["job_id"],
                     owned_job.as_ref().unwrap().as_str()
                 );
             } else {
-                assert_eq!(outputs[0]["success"], false);
-                assert_eq!(outputs[0]["output"]["error_kind"], "invalid_project_filter");
+                assert_eq!(output["success"], false);
+                assert_eq!(output["output"]["error_kind"], "invalid_project_filter");
             }
         }
     }
@@ -360,8 +348,9 @@ async fn list_jobs_direct_and_gateway_preserve_caller_visibility_and_validation(
         panic!("manifest");
     };
     let route = &manifest["result"]["structuredContent"]["output"]["route"];
-    assert_eq!(route["primary"]["mode"], "direct");
-    assert_eq!(route["fallback"]["tool"], "call_runtime_tool");
+    assert_eq!(route["primary"]["mode"], "gateway");
+    assert_eq!(route["primary"]["tool"], "call_runtime_tool");
+    assert_eq!(route["primary"]["target"], "list_jobs");
 }
 
 #[tokio::test]
@@ -427,19 +416,10 @@ async fn interactive_job_input_prefers_direct_and_keeps_gateway_fallback() {
         panic!("write_job_input manifest must succeed");
     };
     let output = &value["result"]["structuredContent"]["output"];
-    assert_eq!(output["route"]["primary"]["mode"], "direct");
-    assert_eq!(output["route"]["primary"]["tool"], "write_job_input");
-    assert_eq!(output["route"]["fallback"]["mode"], "gateway");
-    assert_eq!(output["route"]["fallback"]["tool"], "call_runtime_tool");
-    assert_eq!(output["route"]["fallback"]["target"], "write_job_input");
-    assert_eq!(
-        output["route"]["fallback"]["when"],
-        "direct_callable_unavailable"
-    );
-    assert_eq!(
-        output["route"]["fallback"]["blocked_when_mcp_apps_enabled"],
-        false
-    );
+    assert_eq!(output["route"]["primary"]["mode"], "gateway");
+    assert_eq!(output["route"]["primary"]["tool"], "call_runtime_tool");
+    assert_eq!(output["route"]["primary"]["target"], "write_job_input");
+    assert!(output["route"]["fallback"].is_null());
     assert_eq!(output["route"]["tool_manifest_registers_host_tool"], false);
 }
 
@@ -991,7 +971,7 @@ async fn natural_language_manifest_is_identical_through_direct_and_gateway_route
     let runtime = test_runtime();
     let auth = adaptive_direct_auth();
     for (query, expected) in [
-        ("Find documentation for this symbol", "read_symbol_hover"),
+        ("Find documentation for this symbol", "query_lsp"),
         ("读取暂存补丁的差异行", "read_git_diff_hunks"),
         ("Start an executable with literal arguments", "run_process"),
     ] {

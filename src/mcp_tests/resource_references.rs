@@ -14,28 +14,29 @@ async fn resource_reads_match_canonical_tool_and_work_without_apps_in_both_eras(
         "resource-mcp".into(),
     );
     assert!(goal.success);
-    let found = runtime
-        .search_webcodex_resources(
-            webcodex_tool_contracts::tool_call::WebcodexResourceKind::Goal,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .await;
+    // Keep the nested Runtime and MCP futures off the Windows debug test stack.
+    let found = Box::pin(runtime.search_webcodex_resources(
+        webcodex_tool_contracts::tool_call::WebcodexResourceKind::Goal,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ))
+    .await;
     assert!(found.success);
     let uri = found.output["items"][0]["uri"].as_str().unwrap();
-    let canonical = runtime.read_webcodex_resource(uri, None).await;
+    let canonical = Box::pin(runtime.read_webcodex_resource(uri, None)).await;
     for stateless in [false, true] {
         let meta = if stateless {
             json!({"io.modelcontextprotocol/protocolVersion":MCP_STATELESS_PROTOCOL_VERSION})
         } else {
             json!({})
         };
-        let read=handle_with_app_policy(&runtime,serde_json::from_value(json!({"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":uri,"_meta":meta}})).unwrap(),None,false).await;
+        let request = serde_json::from_value(json!({"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":uri,"_meta":meta}})).unwrap();
+        let read = Box::pin(handle_with_app_policy(&runtime, request, None, false)).await;
         let read = match read {
             McpOutcome::Ok(v) => v,
             other => panic!("{other:?}"),
@@ -45,7 +46,8 @@ async fn resource_reads_match_canonical_tool_and_work_without_apps_in_both_eras(
                 .unwrap(),
             canonical.output
         );
-        let tool=handle_with_app_policy(&runtime,serde_json::from_value(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_webcodex_resource","arguments":{"uri":uri},"_meta":meta}})).unwrap(),None,false).await;
+        let request = serde_json::from_value(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_webcodex_resource","arguments":{"uri":uri},"_meta":meta}})).unwrap();
+        let tool = Box::pin(handle_with_app_policy(&runtime, request, None, false)).await;
         let tool = match tool {
             McpOutcome::Ok(v) => v,
             other => panic!("{other:?}"),

@@ -261,6 +261,29 @@ fn internal_posix_interpreter_rejects_wsl_only_bash() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn internal_posix_interpreter_resolves_git_for_windows_mingw64_bin_layout() {
+    let root = tempfile::tempdir().unwrap();
+    let git_root = root.path().join("Git");
+    let mingw_bin = git_root.join("mingw64").join("bin");
+    let git_bin = git_root.join("bin");
+    std::fs::create_dir_all(&mingw_bin).unwrap();
+    std::fs::create_dir_all(&git_bin).unwrap();
+    compile_internal_posix_test_executable(&mingw_bin.join("git.exe"));
+    let git_bash = git_bin.join("bash.exe");
+    compile_internal_posix_test_executable(&git_bash);
+
+    let mut shell = ShellConfig::default();
+    shell
+        .env
+        .insert("PATH".to_string(), mingw_bin.to_string_lossy().into_owned());
+    assert_eq!(
+        resolve_windows_internal_posix_interpreter(&shell, None).unwrap(),
+        git_bash.into_os_string()
+    );
+}
+
 #[test]
 fn bounded_search_fast_poll_only_applies_during_initial_window() {
     use super::execution::child_poll_interval;

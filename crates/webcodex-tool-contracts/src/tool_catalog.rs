@@ -170,9 +170,9 @@ pub const TOOL_RECOMMENDED_FLOWS: &[ToolRecommendedFlow] = &[
     ToolRecommendedFlow {
         name: "edit",
         summary:
-            "Edit: read_files → edit_project_files → structured validation → review_changes → finish_coding_task. Existing-file changes use read_revision fences; exact and deterministic range edits share one primary editor; legacy Git review specialists require exact-name discovery.",
+            "Edit: read_files → edit_project_files → structured validation → review_changes → finish_coding_task. Exact and deterministic range edits share one primary editor (unique replace_exact can omit read_revision); specialists require exact-name discovery.",
         manifest_purpose:
-            "Use read_files for the exact source/read_revision, edit_project_files for mutation, structured validation for execution evidence, then review_changes for one authoritative Git snapshot and bounded diff page before finish_coding_task. read_workspace_changes, read_git_review_summary, and read_git_diff_hunks remain exact-name specialists/internal building blocks rather than ordinary routing choices.",
+            "Use read_files for exact source inspection and expected_read_revision when performing write/delete/rename, insertion, or positional/multi-match edits; globally unique replace_exact/delete_exact edits may omit expected_read_revision. Exact and deterministic range edits share one primary editor. Follow edit_project_files with structured validation for execution evidence, then review_changes for one authoritative Git snapshot and bounded diff page before finish_coding_task. read_workspace_changes, read_git_review_summary, and read_git_diff_hunks remain exact-name specialists/internal building blocks rather than ordinary routing choices.",
         tools: &[
             "read_files",
             "edit_project_files",
@@ -182,18 +182,32 @@ pub const TOOL_RECOMMENDED_FLOWS: &[ToolRecommendedFlow] = &[
         ],
     },
     ToolRecommendedFlow {
+        name: "evolve_workflow",
+        summary:
+            "Evolve workflow: work_on_project → read_evolve_knowledge(action=search_context/session_status/run_status) → load_skill → edit_project_files → project_validate → manage_evolve_knowledge(episodic/feedback/stage_wiki_*) → finish_coding_task.",
+        manifest_purpose:
+            "For self-evolving-workflow (evolve) repositories, bootstrap a WebCodex Workflow Session with work_on_project, run the Knowledge Gate and read-only Session/Run checks via read_evolve_knowledge (search_context, kb_get, session_status, run_status), load linked .agents/skills packages with load_skill, drive mutating evolve session/run transitions via literal-argv run_process(executable=\"node\") bound to session_id, and record episodic findings, --reads feedback, or staged closeout.db Wiki proposals via manage_evolve_knowledge (never writing wiki/entries/ directly; apply_change/publish_candidate require explicit human approval).",
+        tools: &[
+            "work_on_project",
+            "read_evolve_knowledge",
+            "load_skill",
+            "run_process",
+            "edit_project_files",
+            "project_validate",
+            "manage_evolve_knowledge",
+            "review_changes",
+            "finish_coding_task",
+        ],
+    },
+    ToolRecommendedFlow {
         name: "file_transfer",
         summary: "File transfer: Host -> import_host_files -> Project; Project -> inspect_project_artifact -> Host/model; Project A -> transfer_project_artifact -> Project B. inspect for one bounded segment, image for MCP image delivery, export for complete ResourceLink delivery.",
-        manifest_purpose: "Keep directions explicit: import_host_files is the Host-to-Project write boundary. transfer_project_artifact is the direct Project-to-Project path and streams the exact source bytes/SHA snapshot through Control without Host attachments or model-facing base64. inspect_project_artifact is the preferred Project-to-model/host read facade: metadata observes artifact facts, inspect reads one bounded snapshot-fenced segment, image uses supported native MCP image delivery, and export uses an authenticated ResourceLink for complete transfer. Do not loop inspect chunks to transfer a whole file. save_project_artifact/artifact_upload_* remain low-level caller-held binary write primitives.",
+        manifest_purpose: "Keep directions explicit: import_host_files is the Host-to-Project write boundary. transfer_project_artifact is the direct Project-to-Project path and streams the exact source bytes/SHA snapshot through Control without Host attachments or model-facing base64. inspect_project_artifact is the preferred Project-to-model/host read facade: metadata observes artifact facts, inspect reads one bounded snapshot-fenced segment, image uses supported native MCP image delivery, and export uses an authenticated ResourceLink for complete transfer. Do not loop inspect chunks to transfer a whole file. save_project_artifact writes a bounded caller-held binary artifact.",
         tools: &[
             "import_host_files",
             "transfer_project_artifact",
             "inspect_project_artifact",
             "save_project_artifact",
-            "begin_artifact_upload",
-            "upload_artifact_chunk",
-            "finish_artifact_upload",
-            "abort_artifact_upload",
         ],
     },
     ToolRecommendedFlow {
@@ -284,21 +298,13 @@ pub const TOOL_RECOMMENDED_FLOWS: &[ToolRecommendedFlow] = &[
 pub const CODING_INTENT_TOOL_NAMES: &[&str] = &[
     "work_on_project",
     "read_project_overview",
-    "search_file_context",
     "search_project_texts",
     "read_files",
     "inspect_project_artifact",
     #[cfg(feature = "experimental-code-mode")]
     "execute_code_mode",
-    // Distinct semantic navigation capabilities remain useful even though they
-    // are long-tail Adaptive gateway targets.
-    "list_document_symbols",
-    "read_document_diagnostics",
-    "read_symbol_hover",
-    "list_workspace_symbols",
-    "find_definition",
-    "find_references",
-    "read_call_hierarchy",
+    // Unified read-only semantic navigation gateway via Adaptive Runtime.
+    "query_lsp",
     // Canonical project editor. Patch/diff/whole-file specialists require
     // exact-name discovery and are intentionally absent from ordinary coding.
     "edit_project_files",
@@ -333,7 +339,7 @@ pub const TOOL_MANIFEST_INTENTS: &[ToolManifestIntent] = &[
         purpose: "Locate exact Runners/Projects, inspect health and cached Git, then explicitly preview or mutate registration/configuration. No automatic cleanup or Session creation.",
         tools: &["resolve_workspace", "list_runners", "list_projects", "get_runtime_status",
             "open_webcodex_workbench", "get_git_status", "check_runner_config",
-            "unregister_projects", "unregister_project", "reload_runner_config"],
+            "unregister_projects", "reload_runner_config"],
     },
     ToolManifestIntent {
         name: "resources",
@@ -394,10 +400,6 @@ pub const TOOL_MANIFEST_INTENTS: &[ToolManifestIntent] = &[
             "transfer_project_artifact",
             "inspect_project_artifact",
             "save_project_artifact",
-            "begin_artifact_upload",
-            "upload_artifact_chunk",
-            "finish_artifact_upload",
-            "abort_artifact_upload",
         ],
     },
     ToolManifestIntent {
@@ -421,7 +423,6 @@ pub const TOOL_MANIFEST_INTENTS: &[ToolManifestIntent] = &[
         purpose: "Runtime and project discovery before choosing a work intent.",
         tools: &[
             "read_tool_manifest",
-            "list_tools",
             "resolve_workspace",
             "open_webcodex_workbench",
             "search_webcodex_resources",

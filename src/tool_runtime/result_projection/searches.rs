@@ -6,7 +6,15 @@ use super::registry::{CapturedProjection, ResultProjection};
 use super::{ResolvedProject, SearchModelProjection, ToolCall, ToolResult};
 
 pub(super) fn capture(call: &ToolCall) -> Option<CapturedProjection> {
-    if matches!(call, ToolCall::SearchProjectTexts { .. }) {
+    if matches!(
+        call,
+        ToolCall::SearchProjectTexts {
+            read_before: None,
+            read_after: None,
+            max_reads: None,
+            ..
+        }
+    ) {
         Some(Box::new(SearchModelProjection::capture(call)))
     } else {
         None

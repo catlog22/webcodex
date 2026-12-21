@@ -2252,6 +2252,10 @@ fn key_tool_output_schemas_include_expected_fields() {
             "list_jobs summary schema must not expose {forbidden} bodies"
         );
     }
+    let meta_schema = crate::registry::output_schema_for_tool("read_project_artifact_metadata");
+    let meta_props = meta_schema["properties"]["output"]["properties"]
+        .as_object()
+        .unwrap();
     for field in [
         "path",
         "exists",
@@ -2262,10 +2266,14 @@ fn key_tool_output_schemas_include_expected_fields() {
         "modified_at",
     ] {
         assert!(
-            has_output_field("read_project_artifact_metadata", field),
+            meta_props.contains_key(field),
             "read_project_artifact_metadata missing {field}"
         );
     }
+    let chunk_schema = crate::registry::output_schema_for_tool("read_project_artifact_chunk");
+    let chunk_props = chunk_schema["properties"]["output"]["properties"]
+        .as_object()
+        .unwrap();
     for field in [
         "path",
         "file_bytes",
@@ -2278,13 +2286,11 @@ fn key_tool_output_schemas_include_expected_fields() {
         "suggested_call",
     ] {
         assert!(
-            has_output_field("read_project_artifact_chunk", field),
+            chunk_props.contains_key(field),
             "read_project_artifact_chunk missing {field}"
         );
     }
-    let artifact_specs = registered_tool_specs();
-    let artifact_next = &spec_named(&artifact_specs, "read_project_artifact_chunk").output_schema
-        ["properties"]["output"]["properties"]["suggested_call"]["properties"]["arguments"];
+    let artifact_next = &chunk_props["suggested_call"]["properties"]["arguments"];
     assert_eq!(
         artifact_next["required"],
         json!([
@@ -2319,16 +2325,19 @@ fn key_tool_output_schemas_include_expected_fields() {
         "expected_sha256",
         "committed",
     ];
+    let begin_schema = crate::registry::output_schema_for_tool("begin_artifact_upload");
+    let chunk_up_schema = crate::registry::output_schema_for_tool("upload_artifact_chunk");
     for field in upload_progress_fields {
         assert!(
-            has_output_field("begin_artifact_upload", field),
+            begin_schema["properties"]["output"]["properties"][field].is_object(),
             "begin_artifact_upload missing {field}"
         );
         assert!(
-            has_output_field("upload_artifact_chunk", field),
+            chunk_up_schema["properties"]["output"]["properties"][field].is_object(),
             "upload_artifact_chunk missing {field}"
         );
     }
+    let finish_schema = crate::registry::output_schema_for_tool("finish_artifact_upload");
     for field in [
         "path",
         "upload_id",
@@ -2340,10 +2349,11 @@ fn key_tool_output_schemas_include_expected_fields() {
         "committed",
     ] {
         assert!(
-            has_output_field("finish_artifact_upload", field),
+            finish_schema["properties"]["output"]["properties"][field].is_object(),
             "finish_artifact_upload missing {field}"
         );
     }
+    let abort_schema = crate::registry::output_schema_for_tool("abort_artifact_upload");
     for field in [
         "path",
         "upload_id",
@@ -2356,7 +2366,7 @@ fn key_tool_output_schemas_include_expected_fields() {
         "changed_path_details",
     ] {
         assert!(
-            has_output_field("abort_artifact_upload", field),
+            abort_schema["properties"]["output"]["properties"][field].is_object(),
             "abort_artifact_upload missing {field}"
         );
     }
@@ -2751,9 +2761,9 @@ fn computer_recovery_output_schemas_use_canonical_action_shapes() {
             false
         );
     }
-    assert!(variants.iter().any(|variant| {
-        variant["properties"]["tool"]["const"] == "read_project_artifact_metadata"
-    }));
+    assert!(variants
+        .iter()
+        .any(|variant| { variant["properties"]["tool"]["const"] == "inspect_project_artifact" }));
 
     let schema = output_schema_for_tool("observe_computer");
     let canonical_recovery = json!({

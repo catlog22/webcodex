@@ -697,6 +697,10 @@ mod tests {
                 OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ),
             ),
             (
+                "query_lsp",
+                OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ),
+            ),
+            (
                 "read_document_diagnostics",
                 OAuthToolScopePolicy::Require(SCOPE_PROJECT_READ),
             ),
@@ -829,6 +833,7 @@ mod tests {
             #[cfg(feature = "workspace-checkpoints")]
             "restore_workspace_checkpoint",
             "read_workspace_changes",
+            "query_lsp",
             "read_document_diagnostics",
             "read_symbol_hover",
             "list_workspace_symbols",

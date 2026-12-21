@@ -230,7 +230,7 @@ class CliRuntimeSmoke(InteractiveSmoke):
             ("search_context", "search_project_texts",
              {"project": self.project, "queries": [{"pattern": "needle", "pattern_mode": "literal",
                "path": "src", "context_before": 1, "context_after": 1, "limit": 5}]}),
-            ("search_file_context", "search_file_context",
+            ("search_file_context", "search_project_texts",
              {"project": self.project, "queries": [{"pattern": "needle", "pattern_mode": "literal",
                "path": "src", "limit": 5}], "read_before": 1, "read_after": 1}),
         ]:

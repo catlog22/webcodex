@@ -361,19 +361,17 @@ fn discovery_output_schemas_cover_runtime_payload_keys() {
 
     let runtime = test_runtime();
     let specs = registered_tool_specs();
-
-    let list_tools_spec = spec_named(&specs, "list_tools");
+    let list_tools_output_schema = webcodex_tool_contracts::output_schema_for_tool("list_tools");
+    let list_tools_props = list_tools_output_schema["properties"]["output"]["properties"]
+        .as_object()
+        .expect("list_tools output schema properties");
     let list_tools_payload = runtime.list_tools_payload(ListToolsOptions {
         category: Some(TOOL_CATEGORY_GIT.to_string()),
         features: Some("read".to_string()),
         summary_only: true,
         limit: Some(3),
     });
-    assert_payload_keys_declared(
-        "list_tools",
-        &list_tools_payload,
-        output_schema_properties(list_tools_spec),
-    );
+    assert_payload_keys_declared("list_tools", &list_tools_payload, list_tools_props);
 
     let tool_manifest_spec = spec_named(&specs, "read_tool_manifest");
     let tool_manifest_payload = runtime
@@ -1133,7 +1131,14 @@ async fn tool_manifest_intent_coding_returns_ranked_compact_tools() {
             "coding intent should not recommend {compatibility_or_overlap}: {names:?}"
         );
     }
-    for gateway_specialist in ["cargo_fmt", "check_workspace_hygiene", "finish_coding_task"] {
+    for gateway_specialist in [
+        "query_lsp",
+        "run_process",
+        "project_format",
+        "cargo_fmt",
+        "check_workspace_hygiene",
+        "finish_coding_task",
+    ] {
         let tool = result.output["tools"]
             .as_array()
             .unwrap()
@@ -1150,10 +1155,8 @@ async fn tool_manifest_intent_coding_returns_ranked_compact_tools() {
     for direct in [
         "work_on_project",
         "search_project_texts",
-        "search_file_context",
         "read_files",
         "edit_project_files",
-        "run_process",
         "run_script",
         "run_shell",
         "observe_jobs",
@@ -1235,7 +1238,6 @@ async fn tool_manifest_accepts_hyphenated_intent_alias() {
         names,
         vec![
             "read_tool_manifest",
-            "list_tools",
             "resolve_workspace",
             "open_webcodex_workbench",
             "search_webcodex_resources",
@@ -2190,15 +2192,6 @@ async fn exact_tool_manifest_projects_bounded_host_orchestration_from_tool_defin
             }),
         ),
         (
-            "search_file_context",
-            json!({
-                "guidance_only": true,
-                "concurrency": "independent_parallel_read",
-                "native_batch_field": "queries",
-                "compound_preferred": true,
-            }),
-        ),
-        (
             "cargo_check",
             json!({
                 "guidance_only": true,
@@ -2262,7 +2255,6 @@ async fn exact_tool_manifest_projects_bounded_host_orchestration_from_tool_defin
     for tool_name in [
         "read_files",
         "search_project_texts",
-        "search_file_context",
         "cargo_check",
         "edit_project_files",
     ] {
@@ -2517,12 +2509,16 @@ async fn tool_manifest_projects_canonical_semantic_contracts() {
 async fn tool_manifest_routing_metadata_uses_canonical_adaptive_routes() {
     let runtime = test_runtime();
     for (tool_name, availability, gateway_tool) in [
-        ("run_process", "direct", None),
+        ("run_process", "gateway", Some("call_runtime_tool")),
         ("run_shell", "direct", None),
         ("import_host_files", "direct", None),
         ("inspect_project_artifact", "direct", None),
-        ("read_session_discussion_summary", "direct", None),
-        ("list_jobs", "direct", None),
+        (
+            "read_session_discussion_summary",
+            "gateway",
+            Some("call_runtime_tool"),
+        ),
+        ("list_jobs", "gateway", Some("call_runtime_tool")),
         ("review_changes", "direct", None),
         (
             "read_workspace_changes",
@@ -2548,15 +2544,11 @@ async fn tool_manifest_routing_metadata_uses_canonical_adaptive_routes() {
             Some("call_runtime_tool"),
         ),
         (
-            "read_project_artifact_chunk",
+            "transfer_project_artifact",
             "gateway",
             Some("call_runtime_tool"),
         ),
-        (
-            "begin_artifact_upload",
-            "gateway",
-            Some("call_runtime_tool"),
-        ),
+        ("query_lsp", "gateway", Some("call_runtime_tool")),
     ] {
         let result = runtime
             .dispatch(ToolCall::ToolManifest {
@@ -2864,7 +2856,11 @@ async fn keyword_discovery_is_bounded_schema_free_and_new_maintenance_tools_stay
         )
         .await;
     assert!(hidden.success);
-    assert_eq!(hidden.output["count"], 0);
+    assert!(hidden.output["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|tool| tool["name"] != "read_memory"));
 }
 
 #[tokio::test]
@@ -2897,7 +2893,7 @@ async fn keyword_discovery_finds_git_specialists_by_user_task_not_internal_taxon
         ("staged diff", "read_git_diff_hunks"),
         ("workspace summary", "read_workspace_changes"),
         ("committed statistics", "read_git_review_summary"),
-        ("symbol documentation", "read_symbol_hover"),
+        ("symbol documentation", "query_lsp"),
         ("remove registrations", "unregister_projects"),
     ] {
         let result = runtime
@@ -2950,7 +2946,7 @@ async fn natural_language_discovery_preserves_filters_bounds_and_exact_contracts
         (
             "Please show source context surrounding matches",
             "file",
-            "search_file_context",
+            "search_project_texts",
         ),
         ("查询已提交范围的变更统计", "git", "read_git_review_summary"),
         (
@@ -2958,11 +2954,7 @@ async fn natural_language_discovery_preserves_filters_bounds_and_exact_contracts
             "execution",
             "run_process",
         ),
-        (
-            "Can I inspect symbol documentation?",
-            "lsp",
-            "read_symbol_hover",
-        ),
+        ("Can I inspect symbol documentation?", "lsp", "query_lsp"),
     ] {
         take_counts();
         let result = runtime

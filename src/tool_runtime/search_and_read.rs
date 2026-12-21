@@ -1,9 +1,11 @@
-use super::read_files::{ReadFilesOutput, RetainedReadRanges};
-use super::search_project_texts::SearchBatch;
+use super::project_resolution::ProjectResolverError;
+use super::read_files::ReadFilesOutput;
+use super::search_project_texts::normalized_result_budget;
 use super::{
     ReadFilesItem, ResolvedProject, SearchProjectTextsQuery, SearchResultMode, ToolResult,
     ToolRuntime,
 };
+use crate::json_measurement::serialized_json_len;
 use serde_json::{json, Value};
 
 const DEFAULT_READ_CONTEXT: usize = 40;
@@ -76,33 +78,35 @@ pub(crate) fn compact_compound_search(batch: Value, default_timeouts: &[bool]) -
     result.output
 }
 
-fn project_compound_search(
-    batch: SearchBatch,
-    default_timeouts: &[bool],
-    retained: &RetainedReadRanges,
-) -> Value {
-    let query_count = batch.items.len();
-    let materialized = batch
-        .items
-        .iter()
-        .map(|item| {
-            item.result.as_ref().ok().map(|success| {
-                success
-                    .matches()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|matched| retained.contains(&matched.path, matched.line))
-                    .collect()
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut output = batch.into_tool_result().output;
-    project_compound_matches(&mut output, &materialized);
-    let mut output = compact_compound_search(output, default_timeouts);
-    if query_count == 1 {
-        output["items"][0]["output"].take()
+pub(super) struct CompoundReadOptions {
+    pub session_id: Option<String>,
+    pub read_before: Option<usize>,
+    pub read_after: Option<usize>,
+    pub max_reads: Option<usize>,
+    pub with_line_numbers: Option<bool>,
+    pub max_result_bytes: Option<usize>,
+}
+
+// Search evidence and the read continuation must fit together. Never return
+// a truncated JSON fragment or a successful result that silently lost a query.
+fn bounded_compound_result(result: ToolResult, budget: usize) -> ToolResult {
+    if serialized_json_len(&result).is_ok_and(|bytes| bytes <= budget) {
+        return result;
+    }
+    ToolResult::err_with_output(
+        "Compound search exceeds max_result_bytes. Narrow the queries or reduce max_reads.",
+        json!({"reason_code":"batch_response_budget", "state_changed":false}),
+    )
+}
+
+fn compound_search_output(mut batch: Value) -> Value {
+    if batch["items"]
+        .as_array()
+        .is_some_and(|items| items.len() == 1)
+    {
+        batch["items"][0]["output"].take()
     } else {
-        output
+        batch
     }
 }
 
@@ -132,42 +136,43 @@ fn fair_match_read_items(
 }
 
 impl ToolRuntime {
-    pub(crate) async fn search_and_read(
+    pub(super) async fn search_and_read(
         &self,
         project: String,
+        project_resolution: Option<Result<ResolvedProject, ProjectResolverError>>,
         queries: Vec<SearchProjectTextsQuery>,
-        session_id: Option<String>,
-        read_before: Option<usize>,
-        read_after: Option<usize>,
-        max_reads: Option<usize>,
-        with_line_numbers: Option<bool>,
+        options: CompoundReadOptions,
     ) -> ToolResult {
-        let resolved = match self.resolve_project_input(&project).await {
+        let resolved = match project_resolution {
+            Some(resolved) => resolved,
+            None => self.resolve_project_input(&project).await,
+        };
+        let resolved = match resolved {
             Ok(project) => project,
             Err(error) => return error.into_tool_result(),
         };
-        self.search_and_read_resolved(
-            &resolved,
-            queries,
+        let budget = normalized_result_budget(options.max_result_bytes);
+        let result = self
+            .search_and_read_resolved(&resolved, queries, options, budget)
+            .await;
+        bounded_compound_result(result, budget)
+    }
+
+    async fn search_and_read_resolved(
+        &self,
+        resolved: &ResolvedProject,
+        mut queries: Vec<SearchProjectTextsQuery>,
+        options: CompoundReadOptions,
+        budget: usize,
+    ) -> ToolResult {
+        let CompoundReadOptions {
             session_id,
             read_before,
             read_after,
             max_reads,
             with_line_numbers,
-        )
-        .await
-    }
-
-    pub(crate) async fn search_and_read_resolved(
-        &self,
-        resolved: &ResolvedProject,
-        mut queries: Vec<SearchProjectTextsQuery>,
-        session_id: Option<String>,
-        read_before: Option<usize>,
-        read_after: Option<usize>,
-        max_reads: Option<usize>,
-        with_line_numbers: Option<bool>,
-    ) -> ToolResult {
+            ..
+        } = options;
         let read_before = read_before
             .unwrap_or(DEFAULT_READ_CONTEXT)
             .min(MAX_READ_CONTEXT);
@@ -177,7 +182,7 @@ impl ToolRuntime {
         let max_reads = max_reads.unwrap_or(DEFAULT_MAX_READS).clamp(1, MAX_READS);
 
         if queries.is_empty() || queries.len() > 8 {
-            return ToolResult::err("search_file_context requires 1..8 queries");
+            return ToolResult::err("Compound search requires 1..8 queries");
         }
         for query in &mut queries {
             query.result_mode = Some(SearchResultMode::Matches);
@@ -204,37 +209,56 @@ impl ToolRuntime {
         };
         if !search.items.iter().any(|item| item.result.is_ok()) {
             return ToolResult::err_with_output(
-                "search_file_context could not obtain a successful search result",
+                "All compound search queries failed",
                 json!({"project": resolved.resolved_id, "search": search.into_tool_result().output, "state_changed": false}),
             );
         }
-        let per_query = search
+        // Keep typed match identities through budgeting. The sparse JSON is
+        // measured for size only and never decides which ranges were read.
+        let matches = search
             .items
             .iter()
-            .filter_map(|item| {
-                let matches = item.result.as_ref().ok()?.matches()?;
-                Some(match_read_items(
-                    matches
+            .map(|item| {
+                item.result.as_ref().ok().map(|success| {
+                    success
+                        .matches()
+                        .unwrap_or_default()
                         .iter()
-                        .map(|matched| (matched.path.as_str(), matched.line)),
+                        .map(|m| (m.path.clone(), m.line))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>();
+        let per_query = matches
+            .iter()
+            .flatten()
+            .map(|query| {
+                match_read_items(
+                    query.iter().map(|(path, line)| (path.as_str(), *line)),
                     read_before,
                     read_after,
                     max_reads,
-                ))
+                )
             })
             .collect();
         let items = fair_match_read_items(per_query, max_reads);
+        let mut search =
+            compact_compound_search(search.into_tool_result().output, &default_timeouts);
         if items.is_empty() {
-            let search_output =
-                project_compound_search(search, &default_timeouts, &RetainedReadRanges::default());
             return ToolResult::ok(json!({
                 "project": resolved.resolved_id,
-                "search": search_output,
+                "search": compound_search_output(search),
                 "reads": [],
                 "read_request_count": 0,
             }));
         }
-
+        // Charge all previews up front. Only materialized reads can remove
+        // them. The read projector separately reserves envelope/continuation
+        // space and enforces its minimum. Check the final combined size too.
+        let search_bytes = serialized_json_len(&search).unwrap_or(usize::MAX);
+        let read_budget = budget
+            .saturating_sub(search_bytes)
+            .max(super::read_files::MIN_READ_FILES_RESULT_BYTES);
         let requested_reads = items.len();
         // Keep original members for canonical byte-ceiling fallback, but return
         // each successful physical union only once. Continuations must follow
@@ -252,11 +276,11 @@ impl ToolRuntime {
             items: output_items,
             session_id,
             with_line_numbers,
-            max_result_bytes: Some(super::read_files::DEFAULT_READ_FILES_RESULT_BYTES),
+            max_result_bytes: Some(read_budget),
         };
         retained.apply_retention(super::read_files::apply_model_facing_output_budget(
             &mut reads,
-            Some(super::read_files::DEFAULT_READ_FILES_RESULT_BYTES),
+            Some(read_budget),
             &projection,
         ));
         retained.apply_retention(super::read_files::enforce_final_model_facing_hard_cap(
@@ -273,7 +297,19 @@ impl ToolRuntime {
                 output.remove("project");
             }
         }
-        let search_output = project_compound_search(search, &default_timeouts, &retained);
+        let materialized = matches
+            .iter()
+            .map(|query| {
+                query.as_ref().map(|query| {
+                    query
+                        .iter()
+                        .map(|(path, line)| retained.contains(path, *line))
+                        .collect()
+                })
+            })
+            .collect::<Vec<_>>();
+        project_compound_matches(&mut search, &materialized);
+        let search_output = compound_search_output(search);
         ToolResult::ok(json!({
             "project": resolved.resolved_id,
             "search": search_output,
@@ -324,6 +360,20 @@ mod tests {
             })
         )
         .is_err());
+    }
+
+    #[test]
+    fn compound_overflow_never_drops_query_evidence_from_a_success() {
+        let oversized = json!({"search":{"items":[{"error":"x".repeat(8192)}]}});
+        for result in [
+            ToolResult::ok(oversized.clone()),
+            ToolResult::err_with_output("failed", oversized),
+        ] {
+            let bounded = bounded_compound_result(result, 8192);
+            assert!(!bounded.success);
+            assert_eq!(bounded.output["reason_code"], "batch_response_budget");
+            assert!(serialized_json_len(&bounded).unwrap() <= 8192);
+        }
     }
 
     #[test]

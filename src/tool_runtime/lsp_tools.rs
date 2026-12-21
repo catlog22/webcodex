@@ -16,9 +16,119 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Component, Path};
 use std::time::Duration;
+use webcodex_tool_contracts::LspQueryToolCall;
 
 impl ToolRuntime {
     pub(crate) async fn dispatch_lsp_tool(&self, call: ToolCall) -> ToolResult {
+        let call = match call {
+            ToolCall::QueryLsp(query) => match query {
+                LspQueryToolCall::Status {
+                    project,
+                    session_id,
+                } => ToolCall::LspStatus {
+                    project,
+                    session_id,
+                },
+                LspQueryToolCall::DocumentSymbols {
+                    project,
+                    path,
+                    limit,
+                    session_id,
+                } => ToolCall::DocumentSymbols {
+                    project,
+                    path,
+                    limit,
+                    session_id,
+                },
+                LspQueryToolCall::Diagnostics {
+                    project,
+                    path,
+                    limit,
+                    session_id,
+                } => ToolCall::DocumentDiagnostics {
+                    project,
+                    path,
+                    limit,
+                    session_id,
+                },
+                LspQueryToolCall::Hover {
+                    project,
+                    path,
+                    line,
+                    column,
+                    session_id,
+                } => ToolCall::Hover {
+                    project,
+                    path,
+                    line,
+                    column,
+                    session_id,
+                },
+                LspQueryToolCall::WorkspaceSymbols {
+                    project,
+                    query,
+                    limit,
+                    session_id,
+                } => ToolCall::WorkspaceSymbols {
+                    project,
+                    query,
+                    limit,
+                    session_id,
+                },
+                LspQueryToolCall::Definition {
+                    project,
+                    path,
+                    line,
+                    column,
+                    limit,
+                    session_id,
+                } => ToolCall::GotoDefinition {
+                    project,
+                    path,
+                    line,
+                    column,
+                    limit,
+                    session_id,
+                },
+                LspQueryToolCall::References {
+                    project,
+                    path,
+                    line,
+                    column,
+                    include_declaration,
+                    limit,
+                    session_id,
+                } => ToolCall::FindReferences {
+                    project,
+                    path,
+                    line,
+                    column,
+                    include_declaration,
+                    limit,
+                    session_id,
+                },
+                LspQueryToolCall::CallHierarchy {
+                    project,
+                    path,
+                    line,
+                    column,
+                    direction,
+                    depth,
+                    limit,
+                    session_id,
+                } => ToolCall::CallHierarchy {
+                    project,
+                    path,
+                    line,
+                    column,
+                    direction,
+                    depth,
+                    limit,
+                    session_id,
+                },
+            },
+            other => other,
+        };
         match call {
             ToolCall::LspStatus {
                 project,

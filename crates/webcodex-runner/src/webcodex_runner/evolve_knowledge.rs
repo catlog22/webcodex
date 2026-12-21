@@ -11,7 +11,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use webcodex_core::evolve_knowledge::{
-    EvolveKnowledgeRequest, EvolveKnowledgeResponse, EVOLVE_KNOWLEDGE_RESPONSE_MAX_BYTES,
+    is_self_hosting_evolve_checkout, normalize_external_cli_path, EvolveKnowledgeRequest,
+    EvolveKnowledgeResponse, EVOLVE_KNOWLEDGE_RESPONSE_MAX_BYTES,
 };
 
 const MAX_STDERR_BYTES: usize = 8 * 1024;
@@ -102,16 +103,25 @@ fn resolve_node_executable() -> Option<PathBuf> {
     None
 }
 
-fn resolve_evolve_command() -> Option<ResolvedEvolveCommand> {
+fn resolve_evolve_command(project_root: Option<&Path>) -> Option<ResolvedEvolveCommand> {
     if let Ok(entry) = std::env::var("EVOLVE_CLI_ENTRY") {
         let entry_path = PathBuf::from(entry.trim());
         if entry_path.is_file() {
             if let Some(node) = resolve_node_executable() {
                 return Some(ResolvedEvolveCommand {
                     program: node,
-                    prefix_args: vec![entry_path.to_string_lossy().into_owned()],
+                    prefix_args: vec![normalize_external_cli_path(&entry_path)],
                 });
             }
+        }
+    }
+
+    if let Some(local_cli) = project_root.and_then(is_self_hosting_evolve_checkout) {
+        if let Some(node) = resolve_node_executable() {
+            return Some(ResolvedEvolveCommand {
+                program: node,
+                prefix_args: vec![normalize_external_cli_path(&local_cli)],
+            });
         }
     }
 
@@ -291,7 +301,7 @@ pub(crate) fn handle_evolve_knowledge_request(
         );
     }
 
-    let Some(resolved_cmd) = resolve_evolve_command() else {
+    let Some(resolved_cmd) = resolve_evolve_command(Some(&project_root)) else {
         return pre_execution_error(
             started,
             action,
@@ -300,7 +310,7 @@ pub(crate) fn handle_evolve_knowledge_request(
         );
     };
 
-    let root_str = project_root.to_string_lossy().into_owned();
+    let root_str = normalize_external_cli_path(&project_root);
     let cli_args = request.operation.build_cli_args(&root_str);
 
     let mut command = Command::new(&resolved_cmd.program);
@@ -539,7 +549,7 @@ mod tests {
 
     #[test]
     fn real_evolve_cli_roundtrip_init_episodic_search_stage_and_approved_apply() {
-        if resolve_evolve_command().is_none() {
+        if resolve_evolve_command(None).is_none() {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();

@@ -968,7 +968,7 @@ fn git_log_head_commit_schema_requires_exact_40_hex() {
 fn tool_specs_covers_expected_tool_set() {
     let names = registered_tool_names();
     for expected in [
-        "list_tools",
+        "read_tool_manifest",
         "list_projects",
         "list_runners",
         "get_runtime_status",
@@ -1002,25 +1002,35 @@ fn tool_specs_covers_expected_tool_set() {
         "restore_workspace_checkpoint",
         #[cfg(feature = "workspace-checkpoints")]
         "delete_workspace_checkpoint",
-        "delete_project_files",
         "restore_git_paths",
         "discard_untracked",
         "read_project_overview",
         "list_project_tracked_files",
         "list_jobs",
         "save_project_artifact",
-        "read_project_artifact_metadata",
-        "read_project_artifact_chunk",
-        "begin_artifact_upload",
-        "upload_artifact_chunk",
-        "finish_artifact_upload",
-        "abort_artifact_upload",
+        "inspect_project_artifact",
         "register_project",
         "create_project",
     ] {
         assert!(
             names.iter().any(|name| name == expected),
             "missing {expected}"
+        );
+    }
+    for hidden_plumbing in [
+        "list_tools",
+        "delete_project_files",
+        "unregister_project",
+        "read_project_artifact_metadata",
+        "read_project_artifact_chunk",
+        "begin_artifact_upload",
+        "upload_artifact_chunk",
+        "finish_artifact_upload",
+        "abort_artifact_upload",
+    ] {
+        assert!(
+            !names.iter().any(|name| name == hidden_plumbing),
+            "{hidden_plumbing} must stay off the model-facing registry"
         );
     }
 
