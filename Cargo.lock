@@ -5895,6 +5895,7 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "webcodex-core",
+ "webcodex-process",
 ]
 
 [[package]]

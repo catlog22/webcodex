@@ -55,6 +55,21 @@ pub(super) fn project_registry_write_lock() -> &'static Mutex<()> {
     PROJECT_REGISTRY_WRITE_LOCK.get_or_init(|| Mutex::new(()))
 }
 
+/// Resolve the current registration without probing Git, migrating legacy
+/// records or accepting an ambiguous registration ID.
+pub(crate) fn find_unique_enabled_project(
+    registry: &std::path::Path,
+    project_id: &str,
+) -> Option<RunnerProjectFile> {
+    let _guard = project_registry_write_lock().lock().ok()?;
+    let registrations = registration::load_project_files_for_path_resolution(registry).ok()?;
+    let mut matches = registrations
+        .into_iter()
+        .filter(|project| project.id == project_id);
+    let project = matches.next()?;
+    (!project.disabled && matches.next().is_none()).then_some(project)
+}
+
 pub(super) fn project_error_cmd(start: Instant, error_code: &'static str) -> CommandResult {
     CommandResult {
         exit_code: Some(1),

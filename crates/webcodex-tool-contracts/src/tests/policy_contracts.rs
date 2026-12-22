@@ -509,6 +509,8 @@ fn tool_definitions_drive_session_and_permission_policy() {
             "read_session_discussion_summary",
             "read_session_handoff",
             "get_session_handoff_state",
+            "manage_evolve_session",
+            "manage_evolve_run",
             #[cfg(feature = "experimental-code-mode")]
             "execute_code_mode",
             #[cfg(feature = "experimental-code-mode")]

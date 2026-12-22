@@ -366,14 +366,46 @@ impl PendingDispatchFence {
                 "capability_unavailable",
                 "Runner instruction-runtime capability changed before dispatch",
             ),
-            Self::EvolveKnowledge { runner_instance_id } => control_rejection(
-                runner,
-                runner_instance_id,
-                RunnerFeature::EvolveKnowledge,
-                "evolve knowledge operation",
-                "capability_unavailable",
-                "Runner evolve-knowledge capability changed before dispatch",
-            ),
+            Self::EvolveKnowledge { runner_instance_id } => {
+                let RunnerOperation::EvolveKnowledge(request) = operation else {
+                    unreachable!()
+                };
+                if let Some(reason) = control_rejection(
+                    runner,
+                    runner_instance_id,
+                    RunnerFeature::EvolveKnowledge,
+                    "evolve knowledge operation",
+                    "capability_unavailable",
+                    "Runner evolve-knowledge capability changed before dispatch",
+                ) {
+                    return Some(reason);
+                }
+                if !request.operation.is_workflow() {
+                    return None;
+                }
+                let current = runner.is_some_and(|runner| {
+                    runner.supports(RunnerFeature::EvolveWorkflow)
+                        && runner.project_inventory.status.sync_state == "complete"
+                        && runner.projects.iter().any(|project| {
+                            project.id == request.project_id
+                                && !project.disabled
+                                && (!request.operation.requires_project_write()
+                                    || project.allow_patch)
+                                && (project.deferred_root_path.is_none()
+                                    || project.root_fingerprint.is_some())
+                                && webcodex_core::runner_protocol::workflow_project_identity(
+                                    project.root_fingerprint.as_deref(),
+                                    &project.path,
+                                    project.registration_incarnation.as_deref(),
+                                )
+                                .is_some_and(|identity| {
+                                    Some(&identity) == request.expected_project_identity.as_ref()
+                                })
+                        })
+                });
+                (!current)
+                    .then(|| "stale_project: Self Evolve target changed before dispatch".into())
+            }
             Self::RunnerConfig { runner_instance_id } => control_rejection(
                 runner,
                 runner_instance_id,

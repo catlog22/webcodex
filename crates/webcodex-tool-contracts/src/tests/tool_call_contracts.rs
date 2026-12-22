@@ -1439,6 +1439,12 @@ fn tool_call_session_id_accessor_covers_session_tool_specs() {
             "{} ToolCall::session_id() mismatch",
             spec.name
         );
+        assert_eq!(
+            crate::tool_accepts_business_session_id(&spec.name),
+            expected.is_some(),
+            "{} tool_accepts_business_session_id mismatch",
+            spec.name
+        );
     }
 }
 
@@ -1724,6 +1730,107 @@ fn session_execution_context_parses_as_strongly_typed_replacement() {
             && !evolve_unknown_action.contains("not_a_real_action_secret"),
         "expected static action list without echoing untrusted value, got: {evolve_unknown_action}"
     );
+}
+
+#[test]
+fn evolve_knowledge_lifecycle_requires_project_session_and_exact_fences() {
+    let specs = registered_tool_specs();
+    for (name, operation) in [
+        (
+            "manage_evolve_session",
+            json!({"action":"create","request_id":"open-1","objective":"review","chain":["ew-plan","ew-review"]}),
+        ),
+        (
+            "manage_evolve_session",
+            json!({"action":"step","request_id":"step-1","expected_orchestration_revision":0,
+            "step_id":"testing","change":{"action":"add","command":"ew-test"}}),
+        ),
+        (
+            "manage_evolve_run",
+            json!({"action":"create","request_id":"next-1","expected_orchestration_revision":0,"step_id":"ew-plan-1"}),
+        ),
+        (
+            "manage_evolve_run",
+            json!({"action":"complete","request_id":"seal-1","expected_orchestration_revision":2,
+            "run_id":"run-001","expected_run_revision":0,"summary":"checked","verdict":"done"}),
+        ),
+    ] {
+        let spec = spec_named(&specs, name);
+        let input = json!({"project":"agent:r:p","session_id":"~s1","operation":operation});
+        test_support::validate_schema_instance(&input, &spec.input_schema).unwrap();
+        let call = ToolCall::from_tool_name(name, input.clone()).unwrap();
+        assert_eq!(call.tool_name(), name);
+        assert_eq!(call.project(), Some("agent:r:p"));
+        assert_eq!(call.session_id(), Some("~s1"));
+        assert!(tool_accepts_business_session_id(name));
+        assert!(runtime_tool_requires_explicit_business_session(name));
+        assert!(runtime_tool_requires_permission(name));
+        assert_eq!(
+            runtime_tool_runner_capability(name),
+            Some(RunnerCapabilityRequirement::EvolveWorkflow)
+        );
+        for field in ["project", "session_id", "operation"] {
+            let mut invalid = input.clone();
+            invalid.as_object_mut().unwrap().remove(field);
+            assert!(test_support::validate_schema_instance(&invalid, &spec.input_schema).is_err());
+            assert!(ToolCall::from_tool_name(name, invalid).is_err());
+        }
+        for field in [
+            "request_id",
+            "expected_orchestration_revision",
+            "run_id",
+            "expected_run_revision",
+            "step_id",
+        ] {
+            let mut invalid = input.clone();
+            if invalid["operation"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field)
+                .is_some()
+            {
+                assert!(
+                    test_support::validate_schema_instance(&invalid, &spec.input_schema).is_err()
+                );
+                assert!(ToolCall::from_tool_name(name, invalid).is_err());
+            }
+        }
+        for field in ["session_id", "project", "actor", "root", "argv", "next"] {
+            let mut invalid = input.clone();
+            invalid["operation"][field] = json!("other");
+            assert!(ToolCall::from_tool_name(name, invalid).is_err());
+        }
+    }
+}
+
+#[test]
+fn evolve_knowledge_rejects_unbounded_or_ambiguous_workflow_mutations() {
+    for operation in [
+        json!({"action":"create","request_id":"r1","objective":"test","chain":["ew-plan,ew-execute"]}),
+        json!({"action":"step","request_id":"r2","expected_orchestration_revision":0,"step_id":"verify",
+            "change":{"action":"add","command":"run_process"}}),
+        json!({"action":"complete","request_id":"r3","expected_orchestration_revision":-1}),
+        json!({"action":"complete","request_id":"r3","expected_orchestration_revision":9007199254740992_u64}),
+        json!({"action":"complete","request_id":"--root","expected_orchestration_revision":0}),
+    ] {
+        assert!(ToolCall::from_tool_name(
+            "manage_evolve_session",
+            json!({
+                "project":"agent:r:p","session_id":"~s1","operation":operation
+            })
+        )
+        .is_err());
+    }
+    assert!(ToolCall::from_tool_name(
+        "read_evolve_knowledge",
+        json!({
+            "project":"agent:r:p","operation":{"action":"run_status","session_id":"s"}
+        })
+    )
+    .is_err());
+    assert!(ToolCall::from_tool_name("manage_evolve_knowledge", json!({
+        "project":"agent:r:p","operation":{"action":"complete","expected_orchestration_revision":0}
+    })).is_err());
 }
 
 #[test]

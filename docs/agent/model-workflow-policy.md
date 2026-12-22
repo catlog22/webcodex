@@ -6,13 +6,24 @@ WebCodex or changing configuration does not update those cached descriptors.
 
 ## Deployment settings
 
-Two optional Server environment settings are read once after the normal startup
+Three optional Server environment settings are read once after the normal startup
 environment-file loader. They can be set in the existing Server environment file:
 
 ```dotenv
+WEBCODEX_DEFAULT_WORKFLOW=self_evolve
 WEBCODEX_GOAL_WORKFLOW=on_demand
 WEBCODEX_MCP_APP_RESUME_MODE=user_confirmed
 ```
+
+`WEBCODEX_DEFAULT_WORKFLOW` accepts `self_evolve` (default), `auto` or `builtin`.
+After Project authorization, `work_on_project` attempts a bounded project-only
+Knowledge Gate lookup before startup observations on capable targets. In
+`auto` this applies only to Evolve-managed Projects. In `builtin` there is no
+automatic lookup. Missing CLI or unsupported targets use the ordinary loop.
+An absent or unavailable `evolve_context` cannot establish success. The policy
+does not initialize Projects, advance Evolve state or grant write access.
+See the [coding workflow](../CODING_WORKFLOW.md#select-the-workflow) for
+explicit Session and Run controls, feedback and closeout.
 
 `WEBCODEX_GOAL_WORKFLOW` accepts `on_demand` (default) or `preferred`.
 On-demand ordinary coding, review and multi-step work creates no Goal just because
@@ -33,9 +44,8 @@ introduced. Change settings and restart the named Server through the ordinary
 operator deployment procedure. **No Host tool-schema refresh is needed for these
 policy changes**: names, ranks, Direct/gateway admission, tool descriptions,
 input/output schemas and App resource associations do not depend on the settings.
-An actual future tool-contract change still requires the Host's refresh process.
-The preceding taxonomy/Direct-reduction commit is such a separate contract change;
-this policy layer does not remove its one-time refresh requirement.
+When upgrading to a build with new contracts such as `manage_evolve_session`
+and `manage_evolve_run`, refresh cached Host schemas once to discover them.
 
 ## Two distinct refreshes
 
@@ -47,24 +57,22 @@ this policy layer does not remove its one-time refresh requirement.
    Do not poll for policy changes or assume a restart changes retained model context.
 
 The existing `webcodex.workflow` entrypoint returns the current runtime policy.
-Its payload uses the existing workflow schema and does not change permissions.
+The model protocol includes an `evolve_workflow` selection hint. Permissions stay unchanged.
 The canonical internal startup diagnostic continues to use the deterministic
-on-demand baseline so source validation does not depend on deployment settings;
-public model policy is delivered by the explicit context channel, not inferred
+Self Evolve and on-demand Goal defaults so validation is independent of deployment settings.
+Public model policy is delivered by the explicit context channel, not inferred
 from a Session, project instruction fingerprint or a Host tool description.
 
-Selected Goal work can then request `_wc.context=["webcodex.goal_workflow"]`.
-This supplemental chapter is discovered in the workflow result, not appended to
-every cached descriptor's example key list. The already-open, bounded context-key
-string contract accepts it without a new tool, enum member or schema field.
-The same context capability gate, deduplication and 20 KiB budget apply. Loading
-it performs no Goal creation, Session selection, binding, acknowledgement or job
-execution. Unknown keys on older Servers remain nonfatal/unsupported.
-
-The base workflow contains only selection and existing-obligation reminders.
-Creation/checkpoint/controller/Wake recipes live in the optional chapter. Static
-recommended flows describe how a selected workflow works, not when every task
-must create one; current context owns the recommendation.
+For Self Evolve work request `_wc.context=["webcodex.evolve_workflow"]`.
+For selected Goal work request `_wc.context=["webcodex.goal_workflow"]`.
+The base workflow points to these optional chapters and preserves reminders
+about outstanding obligations. Each chapter uses the open, bounded context-key
+contract, the same capability gate and deduplication, and the shared 20 KiB
+budget. Loading a chapter performs no Project lookup, Session selection,
+lifecycle mutation, acknowledgement or Job execution. Unknown keys on older
+Servers remain nonfatal. A policy change never discharges an existing Evolve
+Session or Goal. Inspect exact status when `evolve_follow_up` or `goal_follow_up`
+indicates unresolved work.
 
 ## Continuation truth and durable boundaries
 
@@ -91,7 +99,7 @@ migration, new scope, permission shortcut, schedule, or inferred identity is add
 
 ## Regression boundaries
 
-Tests cover both Goal preferences and all three interaction declarations. They
+Tests cover all three workflow modes, both Goal preferences and all three interaction declarations. They
 compare cached MCP inventories and full schemas byte-for-byte, exact manifest
 routes and App bindings, unchanged canonical outputs outside requested context,
 optional chapter capability/budget handling, explicit Goal lifecycle recovery,

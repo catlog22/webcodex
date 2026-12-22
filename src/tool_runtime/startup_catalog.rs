@@ -67,7 +67,8 @@ impl<Entry: Serialize> StartupCatalog<Entry> {
             returned_count: 0,
             truncated: false,
             entries: Vec::new(),
-            discovery_hint: Some(discovery_hint),
+            discovery_hint: (!reason_code.ends_with("_scope_unavailable"))
+                .then_some(discovery_hint),
         }
     }
 

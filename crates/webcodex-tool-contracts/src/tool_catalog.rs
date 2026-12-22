@@ -184,14 +184,15 @@ pub const TOOL_RECOMMENDED_FLOWS: &[ToolRecommendedFlow] = &[
     ToolRecommendedFlow {
         name: "evolve_workflow",
         summary:
-            "Evolve workflow: work_on_project → read_evolve_knowledge(action=search_context/session_status/run_status) → load_skill → edit_project_files → project_validate → manage_evolve_knowledge(episodic/feedback/stage_wiki_*) → finish_coding_task.",
+            "Use work_on_project, check Evolve context and status with read_evolve_knowledge, then use manage_evolve_session and manage_evolve_run with the explicit Workflow Session.",
         manifest_purpose:
-            "For self-evolving-workflow (evolve) repositories, bootstrap a WebCodex Workflow Session with work_on_project, run the Knowledge Gate and read-only Session/Run checks via read_evolve_knowledge (search_context, kb_get, session_status, run_status), load linked .agents/skills packages with load_skill, drive mutating evolve session/run transitions via literal-argv run_process(executable=\"node\") bound to session_id, and record episodic findings, --reads feedback, or staged closeout.db Wiki proposals via manage_evolve_knowledge (never writing wiki/entries/ directly; apply_change/publish_candidate require explicit human approval).",
+            "Inspect search_context, kb_get, session_status and run_status before changing a managed workflow. Use load_skill for the selected step. Pass the exact session_id and current revisions to manage_evolve_session and manage_evolve_run. Record episodic findings and measured feedback on the Run receipt via manage_evolve_knowledge before sealing the Run. Complete the Evolve Session at final wrap-up and inspect kb_closeouts. Stage Wiki proposals in closeout.db and obtain explicit human approval before publishing.",
         tools: &[
             "work_on_project",
             "read_evolve_knowledge",
+            "manage_evolve_session",
+            "manage_evolve_run",
             "load_skill",
-            "run_process",
             "edit_project_files",
             "project_validate",
             "manage_evolve_knowledge",
@@ -202,7 +203,7 @@ pub const TOOL_RECOMMENDED_FLOWS: &[ToolRecommendedFlow] = &[
     ToolRecommendedFlow {
         name: "file_transfer",
         summary: "File transfer: Host -> import_host_files -> Project; Project -> inspect_project_artifact -> Host/model; Project A -> transfer_project_artifact -> Project B. inspect for one bounded segment, image for MCP image delivery, export for complete ResourceLink delivery.",
-        manifest_purpose: "Keep directions explicit: import_host_files is the Host-to-Project write boundary. transfer_project_artifact is the direct Project-to-Project path and streams the exact source bytes/SHA snapshot through Control without Host attachments or model-facing base64. inspect_project_artifact is the preferred Project-to-model/host read facade: metadata observes artifact facts, inspect reads one bounded snapshot-fenced segment, image uses supported native MCP image delivery, and export uses an authenticated ResourceLink for complete transfer. Do not loop inspect chunks to transfer a whole file. save_project_artifact writes a bounded caller-held binary artifact.",
+        manifest_purpose: "Keep directions explicit: import_host_files is the Host-to-Project write boundary when the Host expands openaiFileIdRefs; on Hosts without openaiFileIdRefs expansion, never fabricate file objects (use edit_project_files for UTF-8 text or save_project_artifact for bounded caller-held binaries). transfer_project_artifact is the direct Project-to-Project path and streams the exact source bytes/SHA snapshot through Control without Host attachments or model-facing base64. inspect_project_artifact is the preferred Project-to-model/host read facade: metadata observes artifact facts, inspect reads one bounded snapshot-fenced segment, image uses supported native MCP image delivery, and export uses an authenticated ResourceLink for complete transfer. Do not loop inspect chunks to transfer a whole file. save_project_artifact writes a bounded caller-held binary artifact.",
         tools: &[
             "import_host_files",
             "transfer_project_artifact",

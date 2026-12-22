@@ -179,6 +179,25 @@ pub(super) static MEMORY_BOOTSTRAP: ContextMaterialProvider = ContextMaterialPro
 
 // Optional chapters are discovered through the stable webcodex.workflow entry,
 // not every cached tool descriptor. No new ToolCall or schema refresh is needed.
+pub(super) static EVOLVE_WORKFLOW: ContextMaterialProvider = ContextMaterialProvider {
+    key: crate::model_workflow::EVOLVE_WORKFLOW_CONTEXT_KEY,
+    project_required: false,
+    scope_policy: ScopePolicy::Public,
+    surface: Surface::AnySidecar,
+    advertised: false,
+    scope_unavailable_reason: SCOPE_UNAVAILABLE,
+    provide: |context| {
+        Box::pin(async move {
+            context.available(
+                context
+                    .runtime
+                    .model_workflow_policy
+                    .evolve_workflow_projection(),
+            )
+        })
+    },
+};
+
 pub(super) static GOAL_WORKFLOW: ContextMaterialProvider = ContextMaterialProvider {
     key: crate::model_workflow::GOAL_WORKFLOW_CONTEXT_KEY,
     project_required: false,

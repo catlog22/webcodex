@@ -330,6 +330,12 @@ pub(crate) fn runner_register_capabilities(cfg: &RunnerConfig) -> RunnerCapabili
     // Configured instruction files are observed only through the narrow Runner-owned snapshot boundary.
     capabilities.set(RunnerCapabilityId::InstructionRuntime, true);
     capabilities.set(RunnerCapabilityId::EvolveKnowledge, true);
+    // Workflow execution requires a host installation. Admission rechecks the
+    // resolved executable against the exact project root for every request.
+    capabilities.set(
+        RunnerCapabilityId::EvolveWorkflow,
+        webcodex_workspace::evolve_knowledge::installed_cli_available(),
+    );
     // MCP gateway support is fenced by the validated provider inventory in
     // registration rather than a separate capability bit. Older binaries omit
     // that inventory, so a newer Server will never target them.

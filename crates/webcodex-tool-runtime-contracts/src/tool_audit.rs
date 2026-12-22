@@ -314,6 +314,18 @@ impl ToolCallAuditProjection for ToolCall {
                 "scope": operation.scope().map(webcodex_core::evolve_knowledge::EvolveKnowledgeScope::as_cli_str),
                 "timeout_secs": timeout_secs,
             }),
+            Self::ManageEvolveSession { project, session_id, operation, timeout_secs } => serde_json::json!({
+                "project": project,
+                "session_id": session_id,
+                "action": operation.action_name(),
+                "timeout_secs": timeout_secs,
+            }),
+            Self::ManageEvolveRun { project, session_id, operation, timeout_secs } => serde_json::json!({
+                "project": project,
+                "session_id": session_id,
+                "action": operation.action_name(),
+                "timeout_secs": timeout_secs,
+            }),
             Self::ManageEvolveKnowledge {
                 project,
                 operation,

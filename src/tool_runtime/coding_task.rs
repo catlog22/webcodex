@@ -62,6 +62,7 @@ pub(crate) const DEFAULT_REPOSITORY_OVERVIEW_PROBE_TIMEOUT: Duration = Duration:
 pub(crate) struct BootstrapContext {
     pub(crate) project: ResolvedProject,
     pub(crate) instructions: ProjectInstructionsSnapshot,
+    pub(crate) evolve_context: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -85,6 +86,7 @@ pub(crate) struct ManagedWorktreeProjection {
 }
 
 mod closeout;
+mod evolve;
 mod observations;
 mod project;
 mod projection;

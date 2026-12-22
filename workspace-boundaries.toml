@@ -263,8 +263,8 @@ test_support = []
 
 [packages.webcodex-workspace]
 layer = "domain"
-role = "Registered project/workspace path and metadata contracts."
-normal = ["webcodex-core"]
+role = "Registered project paths, metadata and bounded workspace knowledge execution."
+normal = ["webcodex-core", "webcodex-process"]
 dev = []
 build = []
 test_support = []

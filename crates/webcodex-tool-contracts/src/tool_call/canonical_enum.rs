@@ -40,6 +40,36 @@ pub enum ToolCall {
         timeout_secs: Option<u64>,
     },
 
+    /// Perform a governed Evolve Session mutation on the exact WebCodex Workflow Session.
+    ManageEvolveSession {
+        #[schemars(length(min = 1, max = 512))]
+        project: String,
+        /// Canonical Workflow Session ID or issued principal-scoped session_ref.
+        #[schemars(regex(
+            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
+        ))]
+        session_id: String,
+        operation: webcodex_core::evolve_knowledge::EvolveSessionOperation,
+        #[serde(default)]
+        #[schemars(range(min = 1, max = 120))]
+        timeout_secs: Option<u64>,
+    },
+
+    /// Perform a governed Evolve Run mutation on the exact WebCodex Workflow Session.
+    ManageEvolveRun {
+        #[schemars(length(min = 1, max = 512))]
+        project: String,
+        /// Canonical Workflow Session ID or issued principal-scoped session_ref.
+        #[schemars(regex(
+            pattern = "^(wc_sess_([A-Za-z0-9_-]{16}|[0-9a-f]{32})|~s[1-9][0-9]{0,18})$"
+        ))]
+        session_id: String,
+        operation: webcodex_core::evolve_knowledge::EvolveRunOperation,
+        #[serde(default)]
+        #[schemars(range(min = 1, max = 120))]
+        timeout_secs: Option<u64>,
+    },
+
     /// List registered tool runtime tools.
     ListTools {
         /// Optional read_tool_manifest category filter such as artifact, edit, session, git, or runtime.
@@ -3600,7 +3630,7 @@ pub enum ToolCall {
     ApplyTextEdits {
         /// Runner-registered project id.
         project: String,
-        /// Transactional list of 1..16 file changes. For multiple independent edits to the same file, use ONE
+        /// Transactional list of 1 to 16 file changes. For multiple independent edits to the same file, use ONE
         /// change with multiple entries in edits. Never repeat a source or destination path in changes.
         /// All edits in one file change resolve against the same original source snapshot.
         #[schemars(length(min = 1, max = 16))]
@@ -4146,7 +4176,7 @@ pub enum ToolCall {
         #[serde(default)]
         #[schemars(length(max = 200))]
         query: Option<String>,
-        /// 1..100 results; query default 20.
+        /// 1 to 100 results; query default 20.
         #[serde(default)]
         limit: Option<usize>,
         /// Canonical category; distinct from cross-category task intent.

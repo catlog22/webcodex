@@ -2222,8 +2222,12 @@ impl RunnerRegistry {
                 "capability_unavailable: Runner instruction runtime is unsupported",
                 PendingDispatchFence::RunnerInstruction { runner_instance_id },
             ),
-            RunnerOperation::EvolveKnowledge(_) => (
-                RunnerFeature::EvolveKnowledge,
+            RunnerOperation::EvolveKnowledge(request) => (
+                if request.operation.is_workflow() {
+                    RunnerFeature::EvolveWorkflow
+                } else {
+                    RunnerFeature::EvolveKnowledge
+                },
                 "invalid_evolve_knowledge_request: request was not started",
                 "capability_unavailable: Runner evolve knowledge runtime is unsupported",
                 PendingDispatchFence::EvolveKnowledge { runner_instance_id },

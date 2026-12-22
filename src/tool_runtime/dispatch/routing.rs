@@ -59,23 +59,55 @@ impl AuthorizedDispatch<'_, '_> {
                     )
                     .await
             }
-            ToolCall::ReadEvolveKnowledge {
-                project,
-                operation,
-                timeout_secs,
-            } => {
-                runtime
-                    .evolve_knowledge_read(project, operation, timeout_secs, auth)
-                    .await
-            }
-            ToolCall::ManageEvolveKnowledge {
-                project,
-                operation,
-                timeout_secs,
-            } => {
-                runtime
-                    .evolve_knowledge_manage(project, operation, timeout_secs, auth)
-                    .await
+            call @ (ToolCall::ReadEvolveKnowledge { .. }
+            | ToolCall::ManageEvolveKnowledge { .. }
+            | ToolCall::ManageEvolveSession { .. }
+            | ToolCall::ManageEvolveRun { .. }) => {
+                use webcodex_core::evolve_knowledge::EvolveKnowledgeOperation as Operation;
+                let (operation, timeout) = match call {
+                    ToolCall::ReadEvolveKnowledge {
+                        operation,
+                        timeout_secs,
+                        ..
+                    } => (Operation::Read(operation), timeout_secs),
+                    ToolCall::ManageEvolveKnowledge {
+                        operation,
+                        timeout_secs,
+                        ..
+                    } => (Operation::Manage(operation), timeout_secs),
+                    ToolCall::ManageEvolveSession {
+                        session_id,
+                        operation,
+                        timeout_secs,
+                        ..
+                    } => (
+                        Operation::Session {
+                            session_id,
+                            operation,
+                        },
+                        timeout_secs,
+                    ),
+                    ToolCall::ManageEvolveRun {
+                        session_id,
+                        operation,
+                        timeout_secs,
+                        ..
+                    } => (
+                        Operation::Run {
+                            session_id,
+                            operation,
+                        },
+                        timeout_secs,
+                    ),
+                    _ => unreachable!(),
+                };
+                Box::pin(runtime.dispatch_evolve_authorized(
+                    project_resolution,
+                    operation,
+                    timeout,
+                    auth,
+                ))
+                .await
             }
 
             ToolCall::OpenWebcodexWorkbench {

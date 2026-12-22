@@ -219,6 +219,7 @@ impl RuntimeSurface {
         Ok(Self {
             capabilities: ToolProtocolCapabilities {
                 execution_only,
+                no_recorder_sidecar: !stateless_2026 && !execution_only,
                 control_sidecars: stateless_2026 && !execution_only,
                 context_sidecar: stateless_2026 && !execution_only,
                 skill_runtime: stateless_2026 && !execution_only,

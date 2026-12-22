@@ -15,6 +15,7 @@ struct CodingStartupOptions {
     guidance_profile: CodingGuidanceProfile,
     tool_name: &'static str,
     detail: StartupDetail,
+    observe_evolve: bool,
     include_repository_overview: bool,
     include_instruction_content: bool,
     include_extension_catalog: bool,
@@ -27,6 +28,7 @@ impl CodingStartupOptions {
             guidance_profile: CodingGuidanceProfile::Direct,
             detail,
             tool_name: "work_on_project",
+            observe_evolve: false,
             include_repository_overview: true,
             include_instruction_content: true,
             include_extension_catalog: false,
@@ -41,6 +43,7 @@ impl CodingStartupOptions {
             guidance_profile,
             detail: StartupDetail::Standard,
             tool_name: "work_on_project",
+            observe_evolve: true,
             include_repository_overview: false,
             include_instruction_content: false,
             include_extension_catalog,
@@ -299,6 +302,18 @@ impl ToolRuntime {
                 );
             }
         }
+        // Only after exact Project and resume authorization. Keep the gate
+        // outside join3 so even the first Git and instruction reads wait.
+        let evolve_context = if startup.observe_evolve {
+            Box::pin(self.evolve_startup_context(
+                &resolved,
+                title.as_deref().unwrap_or_default(),
+                auth,
+            ))
+            .await
+        } else {
+            None
+        };
         // LSP availability is advisory: observe it concurrently, but stop waiting
         // when the mandatory startup observations finish.
         let (startup_complete, startup_completed) = tokio::sync::oneshot::channel();
@@ -360,6 +375,7 @@ impl ToolRuntime {
         *bootstrap_context = Some(BootstrapContext {
             project: resolved.clone(),
             instructions: project_instructions.clone(),
+            evolve_context,
         });
         // Coding startup always observes every fixed repository-rule
         // candidate. The complete bounded body remains only in the in-memory
@@ -765,6 +781,18 @@ impl ToolRuntime {
             Some(correlation),
         );
         if projected.success {
+            if let Some(bootstrap) = bootstrap_context.as_mut() {
+                if let Some(context) = bootstrap.evolve_context.take() {
+                    projected.output["evolve_context"] = context;
+                }
+                if let Some(id) = session_id.as_deref() {
+                    if let Some(pending) =
+                        Box::pin(self.evolve_follow_up(&bootstrap.project, id, auth)).await
+                    {
+                        projected.output["evolve_follow_up"] = pending;
+                    }
+                }
+            }
             if let Some(goal_context) = goal_context {
                 projected.output["goal_context"] = goal_context;
             }

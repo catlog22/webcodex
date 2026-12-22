@@ -395,7 +395,8 @@ fn evolve_workflow_recommended_flow_covers_knowledge_gate_and_dual_session_tools
         "work_on_project",
         "read_evolve_knowledge",
         "load_skill",
-        "run_process",
+        "manage_evolve_session",
+        "manage_evolve_run",
         "manage_evolve_knowledge",
     ] {
         assert!(flow.tools.contains(&tool), "missing {tool}");
@@ -404,6 +405,8 @@ fn evolve_workflow_recommended_flow_covers_knowledge_gate_and_dual_session_tools
     assert!(guidance.contains("session_status"));
     assert!(guidance.contains("run_status"));
     assert!(guidance.contains("closeout.db"));
+    assert!(!flow.tools.contains(&"run_process"));
+    assert!(!guidance.contains("run_process"));
 }
 
 #[test]
@@ -1002,4 +1005,51 @@ fn canonical_categories_are_complete_unique_sorted_and_selection_scoped() {
     let extension = group_tool_names_by_category(["read_memory"]);
     assert_eq!(extension.len(), 1);
     assert_eq!(extension[TOOL_CATEGORY_MEMORY], ["read_memory"]);
+}
+
+fn first_sentence_has_dot_dot_range(text: &str) -> bool {
+    let end = text
+        .char_indices()
+        .find_map(|(idx, ch)| {
+            let next_idx = idx + ch.len_utf8();
+            (matches!(ch, '.' | '!' | '?')
+                && text[next_idx..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace))
+            .then_some(idx)
+        })
+        .unwrap_or(text.len());
+    let first_sentence = &text[..end];
+    let bytes = first_sentence.as_bytes();
+    bytes.windows(4).any(|window| {
+        window[0].is_ascii_digit()
+            && window[1] == b'.'
+            && window[2] == b'.'
+            && (window[3].is_ascii_digit() || window[3] == b'=')
+    })
+}
+
+#[test]
+fn model_visible_tool_first_sentences_avoid_dot_dot_ranges_that_truncate_host_summaries() {
+    for spec in registered_tool_specs() {
+        assert!(
+            !first_sentence_has_dot_dot_range(&spec.description),
+            "{} first sentence contains Rust N..M range syntax that truncates MCP Host deferred-tool summaries: {}",
+            spec.name,
+            spec.description
+        );
+    }
+    assert!(crate::tool_accepts_business_session_id("read_files"));
+    assert!(crate::tool_accepts_business_session_id(
+        "check_workspace_hygiene"
+    ));
+    assert!(crate::tool_accepts_business_session_id("query_lsp"));
+    assert!(!crate::tool_accepts_business_session_id(
+        "read_evolve_knowledge"
+    ));
+    assert!(!crate::tool_accepts_business_session_id("list_sessions"));
+    assert!(!crate::tool_accepts_business_session_id(
+        "present_work_result"
+    ));
 }

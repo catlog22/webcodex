@@ -78,7 +78,7 @@ pub(super) const DEFINITIONS: &[ToolDefinition] = &[
                 .define(),
                 &[crate::metadata::PROJECT_READ, crate::metadata::PROJECT_WRITE],
             ),
-            "Mark one manually registered workspace task done and persist its completion_summary (1..2000 characters, at most 8000 UTF-8 bytes). First use search_webcodex_resources(kind=workspace_task, project=...) then read_webcodex_resource(uri=...) to obtain task_id, revision and root_fingerprint; pass the exact root as expected_root_fingerprint. Requires Project read/write authority and the normal mutation permission gate. A stale revision or replaced workspace writes nothing. After an uncertain result, read the task before retrying. The summary is an untrusted work report, not execution or validation proof; this never runs work or completes a Workflow Session, Agent Task or Goal.",
+            "Mark one manually registered workspace task done and persist its completion_summary (1 to 2000 characters, at most 8000 UTF-8 bytes). First use search_webcodex_resources(kind=workspace_task, project=...) then read_webcodex_resource(uri=...) to obtain task_id, revision and root_fingerprint; pass the exact root as expected_root_fingerprint. Requires Project read/write authority and the normal mutation permission gate. A stale revision or replaced workspace writes nothing. After an uncertain result, read the task before retrying. The summary is an untrusted work report, not execution or validation proof; this never runs work or completes a Workflow Session, Agent Task or Goal.",
         ),
         PERMISSION_RISK_WRITE,
     ),

@@ -821,6 +821,12 @@ async fn work_on_project_plugin_extension_fails_closed_without_plugin_inspect_sc
         result.output["extensions"]["plugins"]["reason_code"],
         "plugin_inspect_scope_unavailable"
     );
+    assert!(
+        result.output["extensions"]["plugins"]
+            .get("discovery_hint")
+            .is_none(),
+        "scope-denied plugin catalog must omit unactionable plugin_tool discovery_hint"
+    );
     assert!(!requests.iter().any(|kind| kind == "plugin_gateway"));
     assert!(!result
         .output

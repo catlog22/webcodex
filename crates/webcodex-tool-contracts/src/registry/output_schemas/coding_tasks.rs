@@ -70,6 +70,7 @@ pub(super) fn output_schema_for_tool(name: &str) -> Option<Value> {
             ("acceptance", acceptance_evidence_schema()),
             ("task_outputs", task_outputs_schema()),
             ("goal_follow_up", super::goals::active_goal_context_schema()),
+            ("evolve_follow_up", evolve_follow_up_schema()),
             (
                 "summary_only",
                 schema_type("boolean", "True only for compact summary_only output."),
@@ -557,6 +558,7 @@ fn startup_workflow_schema() -> Value {
                         "control_sidecars": {"type": "string", "maxLength": 640},
                         "runner_targeting": {"type": "string", "maxLength": 320},
                         "persistent_shell": {"type": "string", "maxLength": 320},
+                        "evolve_workflow": {"type": "string", "maxLength": 480},
                         "goal_workflow": {"type": "string", "maxLength": 720},
                         "work_result_presentation": {"type": "string", "maxLength": 640},
                         "normal_closeout": {"type": "string", "maxLength": 480}
@@ -574,6 +576,7 @@ fn startup_workflow_schema() -> Value {
                         "control_sidecars",
                         "runner_targeting",
                         "persistent_shell",
+                        "evolve_workflow",
                         "goal_workflow",
                         "work_result_presentation",
                         "normal_closeout"
@@ -1036,6 +1039,20 @@ fn work_on_project_instruction_source_schema() -> Value {
 /// returns the full runtime/connection/authority/binding/manifest diagnostics
 /// and never fabricates empty state when the underlying startup result omitted
 /// a field.
+fn evolve_follow_up_schema() -> Value {
+    json!({
+        "type":"object",
+        "description":"An observed open Self Evolve Session for this exact coding task. Reconcile via session_status. Omission does not prove completion.",
+        "properties":{
+            "session_id":{"type":"string","maxLength":80},
+            "status":{"const":"open"},
+            "orchestration_revision":{"type":"integer","minimum":0}
+        },
+        "required":["session_id","status","orchestration_revision"],
+        "additionalProperties":false
+    })
+}
+
 fn work_on_project_output_schema() -> Value {
     let compact_workspace = json!({
         "type": "object",
@@ -1162,6 +1179,32 @@ fn work_on_project_output_schema() -> Value {
         (
             "continuation",
             schema_type("string", "created, continued, or resumed_explicitly."),
+        ),
+        (
+            "evolve_follow_up", evolve_follow_up_schema(),
+        ),
+        (
+            "evolve_context",
+            json!({
+                "type":"object",
+                "description":"Project-only Knowledge Gate before startup observations. Use kb_get for governing, truncated and relevant hits. Refresh incomplete retrieval before dependent work. No authority or lifecycle effects.",
+                "properties":{
+                    "available":{"type":"boolean"},
+                    "error_kind":{"type":"string"},
+                    "incomplete":{"type":"boolean"},
+                    "hits":{"type":"array","maxItems":5,"items":{
+                        "type":"object",
+                        "properties":{
+                            "id":{"type":"string","maxLength":80},
+                            "group":{"enum":["constraints","references","episodic"]},
+                            "fuzzy":{"type":"boolean"},
+                            "truncated":{"type":"boolean"}
+                        },
+                        "required":["id","group"],"additionalProperties":false
+                    }}
+                },
+                "required":["available"],"additionalProperties":false
+            }),
         ),
         (
             "goal_context",

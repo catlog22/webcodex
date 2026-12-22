@@ -159,6 +159,7 @@ pub(super) static BUILTIN_CONTEXT_MATERIALS: ContextMaterialRegistry = ContextMa
         &providers::SKILLS_CATALOG,
         &providers::PLUGINS_CATALOG,
         &providers::MEMORY_BOOTSTRAP,
+        &providers::EVOLVE_WORKFLOW,
         &providers::GOAL_WORKFLOW,
         &providers::CODING_GUIDANCE,
     ],

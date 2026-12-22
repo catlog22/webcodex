@@ -91,7 +91,7 @@ pub(super) static HOST_CONTINUATION: GuidanceContributor = GuidanceContributor {
 pub(super) static CODE_MODE: GuidanceContributor = GuidanceContributor {
     target: GuidanceTarget::Strategy(CodingGuidanceProfile::CodeMode),
     items: &[
-        "For one simple observation use a direct primitive; do not wrap it in Code Mode. If one bounded search will immediately inspect its matches, prefer direct search_project_texts with max_reads. Native commands and structured tools are first-class; choose the simplest sufficient primitive. Narrow broad discovery before targeted reads.",
+        "For one simple observation use a direct primitive. Skip Code Mode. To inspect bounded search matches immediately, prefer direct search_project_texts with max_reads. Native commands and structured tools are first-class. Choose the simplest sufficient primitive. Narrow broad discovery before targeted reads.",
         "Prefer read-only execute_code_mode for multi-step related search/read observations, cross-file/module investigation, or synthesis of independent observations when it reduces outer model round trips. Three or more related observations is a soft heuristic, never a correctness rule.",
         "Keep adaptive follow-up inside one cell: search, inspect result, dependent read, inspect, further search, compact final projection. Dependent calls remain sequential inside the cell; they need not cross model turns.",
         "Plan each cell as a small dependency DAG: use Promise.all for independent observations and keep true dependencies sequential. Prefer a native batch shape (read_files items, search_project_texts queries) over same-kind calls. Use JavaScript for branching/cross-tool composition, not avoidable micro-calls.",

@@ -40,12 +40,13 @@ impl ToolRuntime {
         let include_handoff = include_handoff.unwrap_or(true);
         let include_validation_summary = include_validation_summary.unwrap_or(true);
 
-        if let Err(result) = self
+        let authorized = match self
             .authorize_session_target(&session_id, "finish_coding_task", Some(&project), auth)
             .await
         {
-            return result;
-        }
+            Ok(target) => target,
+            Err(result) => return result,
+        };
         let resolved = match self.resolve_project_input_for_auth(&project, auth).await {
             Ok(resolved) => resolved,
             Err(err) => return err.into_tool_result(),
@@ -80,6 +81,21 @@ impl ToolRuntime {
                 },
             );
         }
+        // A short selector can be re-resolved only to the same registration.
+        // Keep the exact authorization snapshot for the workflow observation.
+        let evolve_follow_up = if let Some(target) = authorized {
+            if target.resolved_id != resolved.resolved_id
+                || target.workflow_project_identity() != resolved.workflow_project_identity()
+            {
+                return crate::tool_runtime::session_tools::session_project_identity_changed_result(
+                    &session_id,
+                    "finish_coding_task",
+                );
+            }
+            Box::pin(self.evolve_follow_up(&target, &session_id, auth)).await
+        } else {
+            None
+        };
         let mut final_warnings = Vec::new();
         let task_outputs = if outputs.is_empty() {
             None
@@ -455,6 +471,9 @@ impl ToolRuntime {
             session_changed_during_snapshot,
             external_observations_changed_during_snapshot,
         });
+        if let Some(follow_up) = evolve_follow_up {
+            output["evolve_follow_up"] = follow_up;
+        }
         if let Some(follow_up) = self.active_goal_context_for_session(auth, &session_id) {
             output["goal_follow_up"] = follow_up;
         }
@@ -587,8 +606,10 @@ pub(super) fn finish_decision_output(
     if let Some(presentation) = presentation.get("presentation") {
         decision["presentation"] = presentation.clone();
     }
-    if let Some(follow_up) = presentation.get("goal_follow_up") {
-        decision["goal_follow_up"] = follow_up.clone();
+    for key in ["goal_follow_up", "evolve_follow_up"] {
+        if let Some(follow_up) = presentation.get(key) {
+            decision[key] = follow_up.clone();
+        }
     }
     let policy = install_closeout_decision(&mut decision, facts, initial_actions);
     // The typed observation is retained from collection, not reconstructed from JSON.
@@ -658,6 +679,7 @@ pub(super) fn compact_finish_output(mut decision: Value) -> Value {
                     | "suggested_next_actions"
                     | "presentation"
                     | "goal_follow_up"
+                    | "evolve_follow_up"
                     | "task_outputs"
             )
         });

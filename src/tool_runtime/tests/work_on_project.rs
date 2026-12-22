@@ -5,6 +5,7 @@
 //! result. It never binds a current window, never guesses a recent Session, and
 //! never falls back to a credential-wide Session.
 
+mod evolve;
 mod session_resume;
 
 use super::reconnect::dispatch_coding_call_in_window;

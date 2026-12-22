@@ -1,5 +1,6 @@
-//! Shared filesystem inspection and Git checkpoint implementations.
+//! Shared filesystem inspection, project knowledge and Git checkpoint implementations.
 
+pub mod evolve_knowledge;
 pub mod file_read_normalize;
 pub mod file_read_range;
 pub mod path_policy;

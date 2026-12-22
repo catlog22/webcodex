@@ -77,6 +77,11 @@ pub(crate) struct ToolProtocolCapabilities {
     /// Caller owns workflow/context. Skip optional continuity enrichment; never
     /// changes authorization, canonical evidence, execution or Job recovery.
     pub(crate) execution_only: bool,
+    /// Protocol surface forbids outer `_wc.record` / `recording_session_id`
+    /// selection (e.g. Legacy MCP 2025). Omit unactionable recorder-gap hints on
+    /// tools that also lack a business `session_id` parameter, while keeping
+    /// forensic `recorder_gap_session_id` correlation intact.
+    pub(crate) no_recorder_sidecar: bool,
     /// Explicit model-facing control wrapper support; internal/App calls default off.
     pub(crate) control_sidecars: bool,
     pub(crate) context_sidecar: bool,
@@ -243,6 +248,7 @@ impl ToolRuntime {
             context,
             ToolProtocolCapabilities {
                 execution_only: false,
+                no_recorder_sidecar: !context_sidecar_capable,
                 context_sidecar: context_sidecar_capable,
                 control_sidecars: false,
                 skill_runtime: context_sidecar_capable,

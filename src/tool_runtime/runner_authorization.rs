@@ -150,6 +150,7 @@ impl ToolRuntime {
                             | RunnerCapabilityRequirement::ProjectFormat
                             | RunnerCapabilityRequirement::SkillResourceExecution
                             | RunnerCapabilityRequirement::EvolveKnowledge
+                            | RunnerCapabilityRequirement::EvolveWorkflow
                             | RunnerCapabilityRequirement::DetachedProcess
                             | RunnerCapabilityRequirement::StructuredScript
                     ) {
@@ -170,6 +171,7 @@ impl ToolRuntime {
                             } else if matches!(
                                 required,
                                 RunnerCapabilityRequirement::EvolveKnowledge
+                                    | RunnerCapabilityRequirement::EvolveWorkflow
                             ) {
                                 "evolve knowledge operation"
                             } else if matches!(

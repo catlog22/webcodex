@@ -525,3 +525,108 @@ async fn execution_control_is_captured_before_compaction_without_changing_audit(
         }
     }
 }
+
+#[tokio::test]
+async fn post_record_omits_unactionable_recorder_gap_hint_on_legacy_mcp_sessionless_tools() {
+    let runtime = ToolRuntime::new_for_tests();
+    let recorder = ToolCallRecorderMetadata::default();
+    let correlation = ToolCallCorrelation {
+        resolved_project: Some("agent:runner:project".into()),
+        recorder_gap_session_id: Some("wc_sess_1234567890abcdef".into()),
+        ..Default::default()
+    };
+    let legacy_mcp_caps = ToolProtocolCapabilities {
+        no_recorder_sidecar: true,
+        ..Default::default()
+    };
+
+    // `list_sessions` has no business `session_id` parameter, so on Legacy MCP
+    // (where `_wc.record` is forbidden) `workflow_recording_attention` has no
+    // legal follow-up, whereas 2026 Stateless MCP (`no_recorder_sidecar = false`)
+    // still surfaces the hint because `_wc.record` is supported there.
+    let list_sessions_call =
+        ToolCall::from_tool_name("list_sessions", json!({"project": "agent:runner:project"}))
+            .unwrap();
+    let sessionless = PostRecordResponse {
+        compact_execution: false,
+        tool_name: "list_sessions",
+        context: context(ToolTransport::Mcp),
+        capabilities: legacy_mcp_caps,
+        recorder: &recorder,
+        correlation: &correlation,
+        business_session_id: None,
+        window_reply: None,
+        control: None,
+    }
+    .finish(
+        &runtime,
+        ToolResult::ok(json!({"sessions": []})),
+        ModelFacingProjectionPlan::capture(&list_sessions_call),
+        None,
+    )
+    .await;
+    assert!(
+        sessionless
+            .result
+            .output
+            .get("workflow_recording_attention")
+            .is_none(),
+        "Legacy MCP sessionless tool must omit unactionable workflow_recording_attention: {}",
+        sessionless.result.output
+    );
+
+    let stateless_2026 = PostRecordResponse {
+        compact_execution: false,
+        tool_name: "list_sessions",
+        context: context(ToolTransport::Mcp),
+        capabilities: ToolProtocolCapabilities::default(),
+        recorder: &recorder,
+        correlation: &correlation,
+        business_session_id: None,
+        window_reply: None,
+        control: None,
+    }
+    .finish(
+        &runtime,
+        ToolResult::ok(json!({"sessions": []})),
+        ModelFacingProjectionPlan::capture(&list_sessions_call),
+        None,
+    )
+    .await;
+    assert_eq!(
+        stateless_2026.result.output["workflow_recording_attention"]["candidate_session_id"],
+        "wc_sess_1234567890abcdef"
+    );
+
+    // `read_files` DOES accept business `session_id`, so omitting it on Legacy MCP
+    // remains actionable and still surfaces `workflow_recording_attention`.
+    let read_plan = ModelFacingProjectionPlan::capture(
+        &ToolCall::from_tool_name(
+            "read_files",
+            json!({"project": "agent:runner:project", "items": [{"path": "AGENTS.md"}]}),
+        )
+        .unwrap(),
+    );
+    let business_capable = PostRecordResponse {
+        compact_execution: false,
+        tool_name: "read_files",
+        context: context(ToolTransport::Mcp),
+        capabilities: legacy_mcp_caps,
+        recorder: &recorder,
+        correlation: &correlation,
+        business_session_id: None,
+        window_reply: None,
+        control: None,
+    }
+    .finish(
+        &runtime,
+        ToolResult::ok(json!({"items": []})),
+        read_plan,
+        None,
+    )
+    .await;
+    assert_eq!(
+        business_capable.result.output["workflow_recording_attention"]["candidate_session_id"],
+        "wc_sess_1234567890abcdef"
+    );
+}

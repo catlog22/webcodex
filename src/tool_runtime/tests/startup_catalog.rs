@@ -177,6 +177,34 @@ fn startup_catalog_unavailable_is_not_a_successfully_empty_catalog() {
             })
         );
     }
+
+    for (value, reason) in [
+        (
+            json!(StartupSkillsCatalog::unavailable(
+                "skill_read_scope_unavailable"
+            )),
+            "skill_read_scope_unavailable",
+        ),
+        (
+            json!(StartupPluginsCatalog::unavailable(
+                "plugin_inspect_scope_unavailable"
+            )),
+            "plugin_inspect_scope_unavailable",
+        ),
+    ] {
+        assert_eq!(
+            value,
+            json!({
+                "status": "unavailable",
+                "reason_code": reason,
+                "total_count": 0,
+                "returned_count": 0,
+                "truncated": false,
+                "entries": [],
+            }),
+            "scope-denied catalogs must not recommend unauthorized discovery tools"
+        );
+    }
 }
 
 #[test]

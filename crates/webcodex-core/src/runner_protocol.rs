@@ -1244,6 +1244,13 @@ runner_capabilities! {
         #[serde(default, skip_serializing_if = "is_false")]
         pub evolve_knowledge_v1: bool = false;
     }
+    /// Trusted installed CLI and exact registration checks for Self Evolve.
+    /// Never inferred from the original knowledge-only transport.
+    EvolveWorkflow => RUNNER_CAPABILITY_EVOLVE_WORKFLOW("evolve_workflow_v1"),
+    v2_baseline = false {
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub evolve_workflow_v1: bool = false;
+    }
 }
 
 /// Bounded, non-secret status for the Runner's active configuration generation.
@@ -3124,6 +3131,7 @@ mod envelope_tests {
                 runner_config_control: false,
                 instruction_runtime: false,
                 evolve_knowledge_v1: false,
+                evolve_workflow_v1: false,
             },
             policy: None,
             job_concurrency_limit: Some(4),

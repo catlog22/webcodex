@@ -7,6 +7,47 @@ Workflow Session 属于该 runtime。使用其他 Host 的工具在本地开发 
 请遵循 [CONTRIBUTING.md](../CONTRIBUTING.zh-CN.md) 和 [AGENTS.md](../AGENTS.md)，
 无需为了贡献代码而先安装 WebCodex。
 
+## 选择工作流
+
+Server 启动时读取 `WEBCODEX_DEFAULT_WORKFLOW`。[工作流策略](agent/model-workflow-policy.md)
+单独控制 Goal 偏好。普通任务无需创建 Goal。
+
+| 取值 | `work_on_project` 在 Project 授权后的行为 |
+| --- | --- |
+| `self_evolve`（默认） | 对每个支持 Evolve 的目标，在 Git 等启动观察之前，尝试执行一次仅限当前 Project 的有界知识检索（Knowledge Gate）。 |
+| `auto` | 仅对由 Evolve 管理且 `evolve_context.available=true` 的 Project 使用 Self Evolve。 |
+| `builtin` | 跳过自动检索，使用 WebCodex 普通流程。 |
+
+缺少 Evolve CLI 或目标不支持时，遵循项目规则继续内置流程。`evolve_context` 缺失或不可用时，
+不能声称检索成功，也不能据此忽略已有的待办事项。支持上下文附加请求的 MCP 客户端可用
+`_wc.context=["webcodex.workflow"]` 获取当前策略，用 `_wc.context=["webcodex.evolve_workflow"]`
+获取操作步骤。加载章节不会授予权限或改变 Evolve 状态。
+
+1. 探索项目前先检查 `work_on_project.evolve_context`。结果不完整或范围变化时，用
+   `read_evolve_knowledge` 的 `operation.action=search_context` 检索。用 `kb_get` 和
+   `resolved=true` 补读适用的约束、截断记录和相关命中，`ids` 取自 `evolve_context.hits`。对模糊记忆，先用带 `within` 的 `kb_search`
+   检索，再用 `kb_get` 读取相关成员。检索内容仅供核对，不具有执行权限。
+2. 如果可用，用 `load_skill` 加载 `ew-orchestrate`。只读问答和微小修改无需新建 Evolve
+   Session。范围明确的修复可用 `ew-companion`，复杂任务可依次采用 `ew-plan`、
+   `ew-execute` 和 `ew-verify`。
+3. 需要跟踪的任务使用 WebCodex Workflow Session 的规范标识 `wc_sess_*`。调用
+   `read_evolve_knowledge` 的 `session_status` 或 `run_status` 时，将标识放在
+   `operation.session_id`，后者还要传入确切的 `operation.run_id`。复用匹配的现有工作。
+   这些状态查询会打开可写的 SQLite 连接，需要 `project:write` 和允许写入的项目。
+   启动知识检索只需 `project:read`。显式恢复时，`evolve_follow_up` 表示已观察到
+   仍开放的 Session。缺少该字段不能证明已完成。
+   获得修改授权后，调用 `manage_evolve_session`（create、step、amend、complete）或
+   `manage_evolve_run`（create、complete、decide、transition）时，将同一标识放在顶层
+   `session_id`。先创建 Evolve Session，再创建首个 Run。每次新变更使用新的 `request_id`
+   并提供所需的当前修订号。发生冲突或效果不确定时，先查状态再决定后续操作，禁止盲目重放
+   或通过 shell 绕过控制。
+4. 在 `reads_path` 中复用当前 Run 的 `knowledge-reads.json` 项目相对路径。用
+   `manage_evolve_knowledge` 记录已验证的经验及证据。完成 Run 前，只对实际采纳的知识或
+   实测结果提交 `feedback`。验证、评审和必要的检查通过后，显式完成 Evolve Session，
+   用 `kb_closeouts` 核查收尾状态，再调用 `finish_coding_task`。跟进返回的
+   `evolve_follow_up`。切换策略或结束 WebCodex 任务不会自动完成 Evolve 工作。
+   发布 Wiki 或修改 Skill 需要明确批准。
+
 ## 计划后继续执行
 
 对于复杂开发任务，先调查相关规则与代码，明确可观察的完成条件，展示按结果组织的简短计划，
@@ -37,10 +78,10 @@ work_on_project
 ```
 
 `work_on_project` 是普通 coding/review 的 canonical bootstrap。把当前任务 instruction 交给它，然后遵循连接到的 Server 返回的 project instructions 与 tool surface。
-它会复用同一次 startup Git observation，提供有界的 branch/HEAD、upstream tracking、ahead/behind，以及可用时的 dirty-path 列表；这些字段就是初始 workspace observation，不应立刻再机械执行 `git status`/branch probe。只有相关 mutation 之后或确实需要额外精确 Git 事实时再刷新。Git、runtime、instruction、semantic-navigation 与 extension 等互不依赖且 authority 不变的 startup observation 会尽量并发调度。
+它会复用同一次 startup Git observation，提供有界的 branch/HEAD、upstream tracking、ahead/behind，以及可用时的 dirty-path 列表；这些字段就是初始 workspace observation，不应立刻再机械执行 `git status`/branch probe。只有相关 mutation 之后或确实需要额外精确 Git 事实时再刷新。若策略启用了知识检索，先等待检索结束，再让 Git、runtime、instruction、semantic-navigation 与 extension 等互不依赖且 authority 不变的 startup observation 尽量并发执行。
 
 对于 substantial coding，在 Workflow Session 进入真实工作状态后（例如第一次有意义的源码 mutation，或开始长时间 validation），对该 exact Session 调用一次 `present_work_result(project, session_id)`。挂载后的 MCP App 会自行进行有界的 Workspace / Validation / Review live read，因此不要重复创建卡片，也不要为了给卡片喂状态而额外消耗 model turn。tiny/read-only 工作不需要 progress card。`finish_coding_task` 在 non-blocking closeout 时 seal eligible final changes，已经挂载的同一张卡会在后续 App refresh 中发现这份 immutable snapshot；如果此前没有挂卡而 closeout 明确返回 presentation suggestion，再在收尾时调用一次即可。
-它的 primary output 默认保持紧凑，不重复静态 instruction/workflow 正文；当前模型上下文缺少这些材料时，分别显式请求 `context_request=["project.instructions"]` 和/或 `context_request=["webcodex.workflow"]`。Workflow Session identity 不证明当前模型仍保留这些上下文。
+它的 primary output 默认保持紧凑，不重复静态 instruction/workflow 正文；当前模型上下文缺少这些材料时，在支持的 MCP 客户端显式请求 `_wc.context=["project.instructions","webcodex.workflow"]`。Workflow Session identity 不证明当前模型仍保留这些上下文。
 Bootstrap 或 discovery 返回 `project_ref` 后，普通 Project-scoped tool call 的 `project` 应优先复用这个短 selector。Canonical `agent:<client_id>:<project_id>` 仍保留用于 diagnostic 与显式 addressing，但模型无需机械重复。`project_ref` 由 Server 持久维护、按 principal 隔离，不携带 authority；每次调用都会根据其钉住的 canonical Project/root identity 重新授权。
 
 当已经有 registered Project、又需要隔离工作区时，直接使用 `work_on_project(project=<canonical id 或 project_ref>, mode="worktree", ...)`。不要重新推导 `client_id`、source absolute path，也不要猜 managed destination。Server 会在本次调用重新授权 source Project，Runner 负责派生并拥有 managed placement、持久化 source/base provenance，并返回新的 canonical Project 与短 ref。source Project → managed Project 是 fresh-Session transition，因此不要携带 source Project 的 Session；后续使用返回的 managed `project_ref` 与 Session 继续。兼容入口 `client_id + path + mode="worktree"` 仍受普通 path authority 约束；当已有 Project identity 时，它不是推荐流程。Managed storage 的实际目录布局属于实现细节，模型不应记忆或猜测。

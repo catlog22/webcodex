@@ -63,6 +63,47 @@ fn evolve_knowledge_audit_omits_query_body_and_output_payload() {
 }
 
 #[test]
+fn evolve_knowledge_workflow_audit_omits_sensitive_mutation_arguments_and_receipts() {
+    for (name, action, operation) in [
+        (
+            "manage_evolve_session",
+            "session_amend",
+            json!({
+                "action":"amend","objective":"PRIVATE_GOAL","request_id":"PRIVATE_ID",
+                "expected_orchestration_revision":1,"evidence":["PRIVATE_EVIDENCE"]
+            }),
+        ),
+        (
+            "manage_evolve_run",
+            "run_transition",
+            json!({
+                "action":"transition","run_id":"run-001","status":"blocked","reason":"PRIVATE_REASON",
+                "request_id":"PRIVATE_ID","expected_orchestration_revision":2,"expected_run_revision":0
+            }),
+        ),
+    ] {
+        let call = ToolCall::from_tool_name(
+            name,
+            json!({
+                "project":"agent:r:p","session_id":"wc_sess_0123456789abcdef","operation":operation
+            }),
+        )
+        .unwrap();
+        let args = call.session_log_arguments();
+        assert_eq!(args["action"], action);
+        assert!(!args.to_string().contains("PRIVATE"));
+        let result = crate::tool_audit::session_log_result_for_tool(
+            name,
+            &json!({
+                "ok":true,"action":action,"data":{"receipt":"PRIVATE_RECEIPT"},"stderr":"PRIVATE_STDERR"
+            }),
+        );
+        assert_eq!(result["action"], action);
+        assert!(!result.to_string().contains("PRIVATE"));
+    }
+}
+
+#[test]
 fn workspace_task_completion_audit_omits_report_content() {
     let call = ToolCall::from_tool_name(
         "complete_workspace_task",

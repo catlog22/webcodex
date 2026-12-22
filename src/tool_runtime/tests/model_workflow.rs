@@ -1,11 +1,13 @@
 use crate::model_workflow::{
-    GoalWorkflowPreference, McpAppResumeMode, ModelWorkflowPolicy, GOAL_WORKFLOW_CONTEXT_KEY,
+    DefaultWorkflow, GoalWorkflowPreference, McpAppResumeMode, ModelWorkflowPolicy,
+    EVOLVE_WORKFLOW_CONTEXT_KEY, GOAL_WORKFLOW_CONTEXT_KEY,
 };
 use crate::tool_runtime::startup_brief::{
     builtin_coding_workflow_projection_with_policy, validate_schema_instance_for_test,
 };
 use crate::tool_runtime::tool_inputs::CodingGuidanceProfile;
-use serde_json::Value;
+use crate::tool_runtime::{ToolResult, ToolRuntime};
+use serde_json::{json, Value};
 
 #[test]
 fn model_workflow_policy_defaults_conservatively_and_rejects_invalid_declarations() {
@@ -13,6 +15,17 @@ fn model_workflow_policy_defaults_conservatively_and_rejects_invalid_declaration
         ModelWorkflowPolicy::from_values(None, None).unwrap(),
         ModelWorkflowPolicy::default()
     );
+    assert_eq!(
+        ModelWorkflowPolicy::default().workflow,
+        DefaultWorkflow::SelfEvolve
+    );
+    for invalid in ["", "off", "self-evolve", "unexpected-private-value"] {
+        let error = ModelWorkflowPolicy::from_settings(Some(invalid), None, None).unwrap_err();
+        assert_eq!(
+            error,
+            "WEBCODEX_DEFAULT_WORKFLOW must be self_evolve, auto or builtin"
+        );
+    }
     assert_eq!(
         ModelWorkflowPolicy::default().goal,
         GoalWorkflowPreference::OnDemand
@@ -57,6 +70,61 @@ fn workflow_schema() -> Value {
         .clone()
 }
 
+#[tokio::test]
+async fn model_workflow_selects_evolve_independently_and_loads_controls_only_on_request() {
+    let schema = workflow_schema();
+    let base = ToolRuntime::new_for_tests();
+    for (value, expected) in [
+        ("self_evolve", DefaultWorkflow::SelfEvolve),
+        ("auto", DefaultWorkflow::Auto),
+        ("builtin", DefaultWorkflow::Builtin),
+    ] {
+        let policy = ModelWorkflowPolicy::from_settings(
+            Some(value),
+            Some("preferred"),
+            Some("user_confirmed"),
+        )
+        .unwrap();
+        assert_eq!(policy.workflow, expected);
+        assert_eq!(policy.goal, GoalWorkflowPreference::Preferred);
+        assert_eq!(policy.mcp_app_resume, McpAppResumeMode::UserConfirmed);
+        let runtime = base.clone().with_model_workflow_policy(policy);
+        let mut result = ToolResult::ok(json!({}));
+        runtime
+            .add_requested_context_projection(
+                &mut result,
+                &[
+                    "webcodex.workflow".into(),
+                    EVOLVE_WORKFLOW_CONTEXT_KEY.into(),
+                ],
+                None,
+                None,
+                Default::default(),
+            )
+            .await;
+        let context = &result.output["context_projection"];
+        assert_eq!(context["truncated"], false);
+        let workflow = &context["materials"][0]["projection"];
+        validate_schema_instance_for_test(workflow, &schema).unwrap();
+        let guidance = workflow["model_protocol"]["evolve_workflow"]
+            .as_str()
+            .unwrap();
+        assert!(guidance.starts_with(value));
+        assert!(guidance.contains(EVOLVE_WORKFLOW_CONTEXT_KEY));
+        assert!(!workflow["model_protocol"]
+            .to_string()
+            .contains("manage_evolve_run"));
+        let chapter = &context["materials"][1]["projection"];
+        assert_eq!(chapter["authority"], "model_guidance_only");
+        assert_eq!(chapter["selection"], guidance);
+        let controls = chapter["controls"].as_str().unwrap();
+        assert!(controls.contains("manage_evolve_session"));
+        assert!(controls.contains("manage_evolve_run"));
+        assert!(controls.contains("session_id"));
+        assert!(serde_json::to_vec(chapter).unwrap().len() < 4096);
+    }
+}
+
 #[test]
 fn model_workflow_preferences_fit_workflow_schema_and_keep_goal_rules_optional() {
     let schema = workflow_schema();
@@ -74,6 +142,7 @@ fn model_workflow_preferences_fit_workflow_schema_and_keep_goal_rules_optional()
             let policy = ModelWorkflowPolicy {
                 goal: preference,
                 mcp_app_resume: mode,
+                ..Default::default()
             };
             let profiles = [
                 CodingGuidanceProfile::Direct,

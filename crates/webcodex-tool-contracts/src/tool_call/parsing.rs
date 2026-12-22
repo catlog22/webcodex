@@ -415,6 +415,12 @@ impl ToolCall {
                 .validate()
                 .map_err(|error| format!("invalid arguments for tool '{}': {}", name, error))?;
         }
+        match &call {
+            Self::ManageEvolveSession { operation, .. } => operation.validate(),
+            Self::ManageEvolveRun { operation, .. } => operation.validate(),
+            _ => Ok(()),
+        }
+        .map_err(|error| format!("invalid arguments for tool '{name}': {error}"))?;
         Ok((call, normalization))
     }
 
@@ -435,6 +441,8 @@ impl ToolCall {
             Self::CompleteWorkspaceTask { .. } => "complete_workspace_task",
             Self::ReadEvolveKnowledge { .. } => "read_evolve_knowledge",
             Self::ManageEvolveKnowledge { .. } => "manage_evolve_knowledge",
+            Self::ManageEvolveSession { .. } => "manage_evolve_session",
+            Self::ManageEvolveRun { .. } => "manage_evolve_run",
             Self::ListTools { .. } => "list_tools",
             Self::StartSession { .. } => "start_session",
             Self::WorkOnProject { .. } => "work_on_project",
@@ -723,7 +731,9 @@ impl ToolCall {
             | Self::WorkspaceCheckpointShow { session_id, .. }
             | Self::WorkspaceCheckpointRestore { session_id, .. }
             | Self::WorkspaceCheckpointDelete { session_id, .. } => session_id.as_deref(),
-            Self::SessionHandoffSummary { session_id, .. }
+            Self::ManageEvolveSession { session_id, .. }
+            | Self::ManageEvolveRun { session_id, .. }
+            | Self::SessionHandoffSummary { session_id, .. }
             | Self::FinishCodingTask { session_id, .. } => Some(session_id.as_str()), // Window-card presentation/refresh never becomes generic Session recorder
             // evidence. An optional Session selector is association evidence only.
             Self::PresentWorkResult { .. }
@@ -802,6 +812,8 @@ impl ToolCall {
             Self::CompleteWorkspaceTask { project, .. }
             | Self::ReadEvolveKnowledge { project, .. }
             | Self::ManageEvolveKnowledge { project, .. }
+            | Self::ManageEvolveSession { project, .. }
+            | Self::ManageEvolveRun { project, .. }
             | Self::ListSessions { project, .. }
             | Self::RecordExternalObservation { project, .. }
             | Self::ListExternalObservations { project, .. } => Some(project),
@@ -1040,22 +1052,20 @@ fn safe_argument_error(
 /// Emits only static schema field/action identifiers, never caller-supplied values.
 fn tagged_union_action_hint(schema: &Value, input: &Value, error_path: &str) -> String {
     let root_segment = error_path.split(['.', '[']).next().unwrap_or_default();
-    let (variants, target_input) = if !root_segment.is_empty()
-        && root_segment != "arguments"
-        && root_segment != "[field]"
-    {
-        if let Some(sub_variants) = schema["properties"][root_segment]["oneOf"].as_array() {
-            (sub_variants, &input[root_segment])
+    let (variants, target_input) =
+        if !root_segment.is_empty() && root_segment != "arguments" && root_segment != "[field]" {
+            if let Some(sub_variants) = schema["properties"][root_segment]["oneOf"].as_array() {
+                (sub_variants, &input[root_segment])
+            } else if let Some(top_variants) = schema["oneOf"].as_array() {
+                (top_variants, input)
+            } else {
+                return String::new();
+            }
         } else if let Some(top_variants) = schema["oneOf"].as_array() {
             (top_variants, input)
         } else {
             return String::new();
-        }
-    } else if let Some(top_variants) = schema["oneOf"].as_array() {
-        (top_variants, input)
-    } else {
-        return String::new();
-    };
+        };
 
     fn branch_action_name(branch: &Value) -> Option<&str> {
         let action_prop = &branch["properties"]["action"];

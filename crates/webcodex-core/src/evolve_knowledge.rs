@@ -9,6 +9,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod workflow;
+pub use workflow::*;
+
 pub const EVOLVE_KNOWLEDGE_REQUEST_KIND: &str = "evolve_knowledge";
 pub const EVOLVE_KNOWLEDGE_REQUEST_MAX_BYTES: usize = 64 * 1024;
 pub const EVOLVE_KNOWLEDGE_RESPONSE_MAX_BYTES: usize = 256 * 1024;
@@ -432,8 +435,7 @@ pub enum EvolveKnowledgeReadOperation {
     /// Read-only Evolve Run inspection or preflight check (`evolve run get` or `evolve run check`).
     RunStatus {
         session_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        run_id: Option<String>,
+        run_id: String,
         #[serde(default)]
         check: bool,
     },
@@ -623,20 +625,71 @@ pub enum EvolveKnowledgeManageOperation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "surface", content = "payload", rename_all = "snake_case")]
+#[serde(
+    tag = "surface",
+    content = "payload",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum EvolveKnowledgeOperation {
     Read(EvolveKnowledgeReadOperation),
     Manage(EvolveKnowledgeManageOperation),
+    /// Internal startup search, restricted to the authorized Project's knowledge.
+    Startup {
+        query: String,
+        only_managed: bool,
+    },
+    Session {
+        session_id: String,
+        operation: EvolveSessionOperation,
+    },
+    Run {
+        session_id: String,
+        operation: EvolveRunOperation,
+    },
 }
 
 impl EvolveKnowledgeOperation {
+    /// These surfaces require a registration witness and the trusted workflow executor.
+    pub fn is_workflow(&self) -> bool {
+        self.is_workflow_status()
+            || matches!(
+                self,
+                Self::Startup { .. } | Self::Session { .. } | Self::Run { .. }
+            )
+    }
+
+    pub fn is_workflow_status(&self) -> bool {
+        matches!(
+            self,
+            Self::Read(
+                EvolveKnowledgeReadOperation::SessionStatus { .. }
+                    | EvolveKnowledgeReadOperation::RunStatus { .. }
+            )
+        )
+    }
+
+    /// A status lookup does not advance the workflow, but Evolve opens a
+    /// writable SQLite connection and may prepare its working directory.
+    pub fn requires_project_write(&self) -> bool {
+        self.is_mutation() || self.is_workflow_status()
+    }
+
+    pub fn session_status(session_id: String) -> Self {
+        Self::Read(EvolveKnowledgeReadOperation::SessionStatus {
+            session_id: Some(session_id),
+            status: None,
+            query: None,
+        })
+    }
+
     pub fn is_mutation(&self) -> bool {
         match self {
-            Self::Read(_) => false,
+            Self::Read(_) | Self::Startup { .. } => false,
             Self::Manage(EvolveKnowledgeManageOperation::Consolidate { dry_run: true, .. }) => {
                 false
             }
-            Self::Manage(_) => true,
+            Self::Manage(_) | Self::Session { .. } | Self::Run { .. } => true,
         }
     }
 
@@ -655,6 +708,9 @@ impl EvolveKnowledgeOperation {
         match self {
             Self::Read(op) => op.action_name(),
             Self::Manage(op) => op.action_name(),
+            Self::Startup { .. } => "search_context",
+            Self::Session { operation, .. } => operation.action_name(),
+            Self::Run { operation, .. } => operation.action_name(),
         }
     }
 
@@ -662,6 +718,7 @@ impl EvolveKnowledgeOperation {
         match self {
             Self::Read(op) => op.scope().map(EvolveKnowledgeScope::as_cli_str),
             Self::Manage(op) => op.scope().map(EvolveKnowledgeScope::as_cli_str),
+            Self::Startup { .. } | Self::Session { .. } | Self::Run { .. } => Some("project"),
         }
     }
 
@@ -669,6 +726,21 @@ impl EvolveKnowledgeOperation {
         match self {
             Self::Read(op) => op.validate(),
             Self::Manage(op) => op.validate(),
+            Self::Startup { query, .. } => validate_positional_text(query, MAX_SHORT_FIELD_CHARS),
+            Self::Session {
+                session_id,
+                operation,
+            } => {
+                workflow::validate_session(session_id)?;
+                operation.validate()
+            }
+            Self::Run {
+                session_id,
+                operation,
+            } => {
+                workflow::validate_session(session_id)?;
+                operation.validate()
+            }
         }
     }
 
@@ -678,6 +750,31 @@ impl EvolveKnowledgeOperation {
         match self {
             Self::Read(op) => op.build_cli_args(project_root),
             Self::Manage(op) => op.build_cli_args(project_root),
+            Self::Startup { query, .. } => [
+                "search",
+                query.trim(),
+                "--root",
+                project_root,
+                "--mode",
+                "context",
+                "--from",
+                "kb",
+                "--scope",
+                "project",
+                "--limit",
+                "5",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            Self::Session {
+                session_id,
+                operation,
+            } => operation.build_cli_args(project_root, session_id),
+            Self::Run {
+                session_id,
+                operation,
+            } => operation.build_cli_args(project_root, session_id),
         }
     }
 }
@@ -813,7 +910,9 @@ impl EvolveKnowledgeReadOperation {
                 status,
                 query,
             } => {
-                validate_opt_token(session_id.as_deref())?;
+                if let Some(id) = session_id {
+                    workflow::validate_id(id)?;
+                }
                 if session_id.is_some() && (status.is_some() || query.is_some()) {
                     return Err(
                         "session_status cannot combine session_id with list filters status or query",
@@ -824,12 +923,10 @@ impl EvolveKnowledgeReadOperation {
                 }
             }
             Self::RunStatus {
-                session_id,
-                run_id,
-                ..
+                session_id, run_id, ..
             } => {
-                validate_token(session_id)?;
-                validate_opt_token(run_id.as_deref())?;
+                workflow::validate_id(session_id)?;
+                workflow::validate_id(run_id)?;
             }
         }
         Ok(())
@@ -1094,7 +1191,11 @@ impl EvolveKnowledgeReadOperation {
                         "--root".into(),
                         project_root.into(),
                     ]);
-                    if let Some(status) = status {
+                    if let Some(
+                        status @ (EvolveSessionListStatus::Open
+                        | EvolveSessionListStatus::Completed),
+                    ) = status
+                    {
                         args.extend(["--status".into(), status.as_cli_str().into()]);
                     }
                     push_opt_flag(&mut args, "--query", query.as_deref());
@@ -1105,13 +1206,8 @@ impl EvolveKnowledgeReadOperation {
                 run_id,
                 check,
             } => {
-                args.extend([
-                    "run".into(),
-                    if *check { "check" } else { "get" }.into(),
-                ]);
-                if let Some(run_id) = run_id.as_deref() {
-                    args.push(run_id.trim().into());
-                }
+                args.extend(["run".into(), if *check { "check" } else { "get" }.into()]);
+                args.push(run_id.trim().into());
                 args.extend([
                     "--session".into(),
                     session_id.trim().into(),
@@ -1679,6 +1775,8 @@ impl EvolveKnowledgeManageOperation {
 #[serde(deny_unknown_fields)]
 pub struct EvolveKnowledgeRequest {
     pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_project_identity: Option<String>,
     pub operation: EvolveKnowledgeOperation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
@@ -1693,6 +1791,17 @@ impl EvolveKnowledgeRequest {
 
     pub fn validate(&self) -> Result<(), &'static str> {
         validate_token(&self.project_id)?;
+        match &self.expected_project_identity {
+            None if self.operation.is_workflow() => {
+                return Err("workflow request requires expected_project_identity")
+            }
+            Some(identity)
+                if identity.len() != 64 || !identity.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                return Err("expected_project_identity must contain 64 hexadecimal digits");
+            }
+            _ => {}
+        }
         if let Some(timeout) = self.timeout_secs {
             if !(1..=EVOLVE_KNOWLEDGE_MAX_TIMEOUT_SECS).contains(&timeout) {
                 return Err("timeout_secs must be between 1 and 120");
@@ -2030,14 +2139,7 @@ mod tests {
         assert_eq!(
             list_args,
             vec![
-                "session",
-                "list",
-                "--root",
-                "D:\\repo",
-                "--status",
-                "open",
-                "--query",
-                "webcodex",
+                "session", "list", "--root", "D:\\repo", "--status", "open", "--query", "webcodex",
             ]
         );
 
@@ -2051,7 +2153,7 @@ mod tests {
 
         let run_op = EvolveKnowledgeOperation::Read(EvolveKnowledgeReadOperation::RunStatus {
             session_id: "sess-1".into(),
-            run_id: Some("run-002".into()),
+            run_id: "run-002".into(),
             check: true,
         });
         run_op.validate().unwrap();

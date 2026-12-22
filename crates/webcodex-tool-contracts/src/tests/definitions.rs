@@ -1475,7 +1475,7 @@ fn readiness_tool_is_sequential_outer_only() {
     for phrase in [
         "join barrier",
         "exact authorized Jobs",
-        "1..45s",
+        "1 to 45s",
         "any returns when one is terminal",
         "all requires every target",
         "terminal-ready, not success",

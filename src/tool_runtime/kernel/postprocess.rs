@@ -178,6 +178,11 @@ impl PostRecordResponse<'_> {
     }
 
     fn add_recorder_gap_hint(&self, result: &mut ToolResult) {
+        if self.capabilities.no_recorder_sidecar
+            && !webcodex_tool_contracts::tool_accepts_business_session_id(self.tool_name)
+        {
+            return;
+        }
         if let (Some(session_id), Some(project)) = (
             self.correlation.recorder_gap_session_id.as_deref(),
             self.correlation.resolved_project.as_deref(),

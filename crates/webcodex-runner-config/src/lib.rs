@@ -426,6 +426,7 @@ pub fn generated_runner_config_toml(opts: &RunnerInitOptions) -> Result<String, 
             runner_config_control: false,
             instruction_runtime: false,
             evolve_knowledge_v1: false,
+            evolve_workflow_v1: false,
         },
         policy: GeneratedRunnerPolicy {
             allow_raw_shell: true,

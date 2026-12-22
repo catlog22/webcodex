@@ -54,6 +54,46 @@ pub fn canonical_tool_input_schema_count() -> usize {
     tool_input_schemas().len()
 }
 
+/// True when the tool's canonical business request contract accepts a
+/// `session_id` selector that participates in `ToolCall::session_id()`
+/// business-Session recording.
+pub fn tool_accepts_business_session_id(tool_name: &str) -> bool {
+    if matches!(
+        tool_name,
+        "control_browser"
+            | "list_jobs"
+            | "present_work_result"
+            | "search_webcodex_resources"
+            | "open_webcodex_workbench"
+            | "record_external_observation"
+            | "list_external_observations"
+    ) {
+        return false;
+    }
+    let Some(schema) = tool_input_schemas().get(tool_name) else {
+        return false;
+    };
+    if schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|properties| properties.contains_key("session_id"))
+    {
+        return true;
+    }
+    schema
+        .get("oneOf")
+        .and_then(Value::as_array)
+        .is_some_and(|variants| {
+            !variants.is_empty()
+                && variants.iter().all(|variant| {
+                    variant
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(|properties| properties.contains_key("session_id"))
+                })
+        })
+}
+
 fn tool_input_schemas() -> &'static BTreeMap<String, Value> {
     TOOL_INPUT_SCHEMAS.get_or_init(derive_tool_input_schemas)
 }

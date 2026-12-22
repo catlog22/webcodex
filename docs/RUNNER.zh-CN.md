@@ -184,6 +184,33 @@ SHA-256。Managed installed Skill 还会用 `expected_package_revision` fence im
 只有修改 `roots` 配置列表时才需要按正式流程先执行 `check_runner_config`，再携带当前
 generation 执行 `reload_runner_config`；该字段支持 hot reload，不需要重启 Runner 进程。
 
+## 在 Runner 上使用 Self Evolve
+
+Server 默认采用 `WEBCODEX_DEFAULT_WORKFLOW=self_evolve`，其他模式见
+[工作流选择](CODING_WORKFLOW.zh-CN.md)。支持此流程的 Runner 分开声明
+`evolve_workflow_v1` 与 `evolve_knowledge_v1`。执行环境需要已安装的 Evolve CLI
+和支持权限模型的 Node（测试版本为 Evolve 0.14.1 和 Node 22.23.1）。
+Runner 使用项目外已安装的 npm 入口或运维人员指定的绝对路径 `EVOLVE_CLI_ENTRY`。
+启动检索只查询当前项目。Session 与 Run 操作校验当前项目注册身份，写入范围限于项目的
+`.evolve` 目录。执行环境使用隔离的主目录，禁止启动独立的收尾进程。Session 完成后
+知识提取会进入队列，安排后续处理前请用 `kb_closeouts` 核实状态。
+
+如需让模型发现编排 Skill 及其子步骤，可将下列配置合并进现有 Runner 配置。
+请使用 Runner 主机上的实际路径，只配置适合该 Runner 所有项目的指令和可信 Skill 目录。
+
+~~~toml
+[instructions]
+files = ['C:\Users\alice\.codex\AGENTS.md']
+
+[skills]
+roots = ['C:\Users\alice\.codex\skills', 'C:\Users\alice\.codex\skills\ew-orchestrate\steps']
+~~~
+
+先用 `check_runner_config` 核对候选配置，获准后携带当前 generation 执行
+`reload_runner_config`。这些路径用于模型读取实时指导。CLI 单独使用项目内或
+自带的 Skill 包固定 Run 快照。可通过 `list_skills`、`work_on_project` 和
+`project.instructions` 上下文确认配置是否生效。
+
 ## Runner build identity
 
 Runner 连接后，`get_runtime_status(client_id=...)` 与 `list_runners` 会暴露有界、非敏感的 binary identity：package version、Git commit/dirty 状态、build timestamp、Cargo target triple 与 architecture。旧 Runner 可以缺省这些 optional 字段。该信息用于部署与 source-alignment 诊断，不包含 executable path、environment、token 或 credential；连接前仍可用 `webcodex-runner --version` 做本机 identity 检查。

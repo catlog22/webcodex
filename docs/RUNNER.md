@@ -219,6 +219,39 @@ configured `roots` list is a hot-reloadable Runner configuration change: edit
 `runner.toml`, run `check_runner_config`, then `reload_runner_config` with the
 current generation. No Runner process restart is required.
 
+## Self Evolve on a Runner
+
+The Server defaults to `WEBCODEX_DEFAULT_WORKFLOW=self_evolve`. See
+[workflow selection](CODING_WORKFLOW.md) for the other modes. A supporting
+Runner advertises `evolve_workflow_v1` separately from `evolve_knowledge_v1`.
+Use an installed Self Evolving Workflow CLI and Node with the permission model
+(tested with Evolve 0.14.1 and Node 22.23.1). The Runner resolves the installed
+npm entry or an operator-provided absolute `EVOLVE_CLI_ENTRY` outside the project.
+The startup probe uses a project-only knowledge search. Session and Run controls
+pin the live project registration and allow writes under its `.evolve` directory.
+They use an isolated home and cannot launch a detached closeout worker.
+Session completion queues knowledge extraction. Check `kb_closeouts` for the actual
+state before arranging any further processing.
+
+To expose the orchestrator and its nested steps to connected models, merge
+these example entries into the existing Runner configuration with paths on
+the Runner host. Configure only trusted Skill directories and instructions
+suitable for every Project served by that Runner.
+
+~~~toml
+[instructions]
+files = ["/home/alice/.codex/AGENTS.md"]
+
+[skills]
+roots = ["/home/alice/.codex/skills", "/home/alice/.codex/skills/ew-orchestrate/steps"]
+~~~
+
+Validate the candidate with `check_runner_config` and use the current generation
+for an authorized `reload_runner_config`. The paths enable live model guidance.
+The CLI uses its project or bundled packages to pin Run snapshots independently.
+Confirm the effective configuration with `list_skills`, `work_on_project` and the
+requested `project.instructions` context.
+
 ## Runner build identity
 
 A connected Runner reports bounded, non-secret binary identity through `get_runtime_status(client_id=...)` and `list_runners`: package version, Git commit/dirty state, build timestamp, Cargo target triple, and architecture. Older Runners may omit any of these optional fields. This is intended for deployment/source-alignment diagnostics; executable paths, environment, tokens, and credentials are not included. `webcodex-runner --version` remains the local pre-connection identity check.
